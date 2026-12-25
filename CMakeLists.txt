@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.14)
 project(csend C)
 
+# GCC 16.1 can lose the offset of a store on the 68000 at -O2 and above
+if(CMAKE_SYSTEM_NAME STREQUAL "Retro68" AND CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL 14)
+    add_compile_options($<$<COMPILE_LANGUAGE:C>:-fno-fold-mem-offsets>)
+endif()
+
 include(FetchContent)
 
 # Platform detection (same as peertalk)
@@ -30,7 +35,7 @@ else()
     message(STATUS "Fetching clog from GitHub")
     FetchContent_Declare(clog
         GIT_REPOSITORY https://github.com/matthewdeaves/clog.git
-        GIT_TAG        main
+        GIT_TAG        v1.7.2
         GIT_SHALLOW    TRUE
     )
     set(CLOG_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -52,7 +57,7 @@ else()
     message(STATUS "Fetching peertalk from GitHub")
     FetchContent_Declare(peertalk
         GIT_REPOSITORY https://github.com/matthewdeaves/peertalk.git
-        GIT_TAG        main
+        GIT_TAG        v1.14.1
         GIT_SHALLOW    TRUE
     )
     FetchContent_MakeAvailable(peertalk)
