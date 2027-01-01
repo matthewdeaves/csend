@@ -23,8 +23,11 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y build-essential cmake
 
-      - name: Build csend (FetchContent pulls clog + peertalk)
+      - name: Build csend and its tests (FetchContent pulls clog and peertalk)
         run: cmake -B build && cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
 
   static-analysis:
     runs-on: ubuntu-latest
@@ -39,10 +42,11 @@ jobs:
           cppcheck --error-exitcode=1 \
             --enable=warning,performance \
             --suppress=missingIncludeSystem \
+            --suppress=normalCheckLevelMaxBranches \
             --inline-suppr \
             -I posix \
             -I shared \
-            posix/ shared/
+            posix/ shared/ tests/
 
   # Cross-compilation using Retro68 container (includes MPW Interfaces)
   build-68k-mactcp:
