@@ -1,104 +1,83 @@
-# CSend - Cross-Platform P2P Chat
+# csend
+
+Chat between old Macs and new machines on one network. Nobody needs a server or an account: open csend, and whoever else has it open is there.
 
 <p align="center">
-  <img src="docs/images/system7.png" alt="CSend on Classic Mac OS" width="400"/>
-  <img src="docs/images/ubuntu.png" alt="CSend on Ubuntu" width="400"/>
+  <img src="docs/images/mac-se.png" alt="csend on a Mac SE with System 6" width="512"/>
 </p>
 
-Peer-to-peer text chat between Classic Macs and modern systems over a LAN. Built on the [PeerTalk SDK](https://github.com/matthewdeaves/peertalk) for all networking.
+It runs on a Mac SE with System 6, on later Macs up to Mac OS 9, on Linux and on macOS. The network is the work of [PeerTalk](https://github.com/matthewdeaves/peertalk).
 
-## Builds
+- A line goes to everyone, or to one person you choose, and before you press Return you see to whom.
+- A line that did not arrive is never passed over in silence. If a cable comes out for a moment, the line arrives when it is back. If the other does not come back, csend names the line he may not have got.
+- Accents, quotes and dashes arrive as they were typed. What an old Mac cannot show becomes a question mark.
+- On the Mac the talk can go on all evening: the oldest lines make room, and the talk can be saved as a file.
 
-| Target | Platform | Network | Output |
-|--------|----------|---------|--------|
-| csend-posix | Linux / macOS | POSIX sockets | `build/csend-posix` |
-| csend-mac (68k) | System 7+ | MacTCP | `build-68k/csend-mac.bin` |
-| csend-mac (68k) | System 7.5+ | Open Transport | `build-68k-ot/csend-mac.bin` |
-| csend-mac (PPC) | System 7+ | MacTCP | `build-ppc-mactcp/csend-mac.bin` |
-| csend-mac (PPC) | System 7.5+ | Open Transport | `build-ppc-ot/csend-mac.bin` |
+## On the Mac
 
-## Prerequisites
+Open csend. Choose who gets your line on the left, type, and press Return. The name others see is the one in the Chooser.
 
-The full dependency chain for building csend:
+csend needs MacTCP or Open Transport, and 4 MB of memory.
 
-- **[Retro68](https://github.com/matthewdeaves/Retro68)** — Classic Mac cross-compiler (fork with OT fixes). Only needed for Classic Mac targets.
-- **[clog](https://github.com/matthewdeaves/clog)** — Minimal C89 logging library. Built from source automatically via FetchContent.
-- **[PeerTalk SDK](https://github.com/matthewdeaves/peertalk)** — Networking SDK for discovery, connections, and messaging across POSIX/MacTCP/OpenTransport.
-
-### Dependency Chain
+## In a terminal
 
 ```
-Retro68 -> clog -> peertalk -> csend
+csend-posix [--machine-mode] [NAME]
 ```
 
-### Environment Variables
+Type a line and press Return: everyone who is here gets it. These are the commands:
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `$CLOG_DIR` | `~/clog` | Path to the clog source directory |
-| `$PEERTALK_DIR` | `~/peertalk` | Path to the PeerTalk SDK source directory |
-| `$RETRO68_TOOLCHAIN` | `~/Retro68-build/toolchain` | Path to the Retro68 toolchain install |
+| Command | What it does |
+|---|---|
+| `/list` | Shows who is here, each with a number |
+| `/to 2` | From now on your lines go to number 2 only; a name works too |
+| `/to` | They go to everyone again |
+| `/send 2 Hello` | Sends one line to number 2 only |
+| `/all Hello` | Sends one line to everyone |
+| `/help` | Shows this list |
+| `/quit` | Leaves, once your last line has arrived |
 
-## Setup
+With `--machine-mode` csend writes JSON, for a program that drives it; `posix/screen_json.c` says what it writes. With `CSEND_LOG=FILE` in the environment it keeps a log there.
 
-Run `./setup.sh` to bootstrap everything from scratch. It will clone and build all dependencies (Retro68, clog, peertalk) and configure the environment so you can build all csend targets.
+One machine can run one csend, as PeerTalk uses fixed ports (7353 to 7356). A firewall has to let them in.
 
 ## Building
 
-Requires [PeerTalk SDK](https://github.com/matthewdeaves/peertalk), [clog](https://github.com/matthewdeaves/clog), and [Retro68](https://github.com/matthewdeaves/Retro68) (fork with OT fixes) for Classic Mac targets.
+CMake fetches [clog](https://github.com/matthewdeaves/clog) and PeerTalk at the versions named in `CMakeLists.txt`. To use folders of your own instead, set `CLOG_DIR` and `PEERTALK_DIR`.
 
 ```bash
-# POSIX
-cmake -B build -DCLOG_DIR=$CLOG_DIR && cmake --build build
-
-# 68k MacTCP
-cmake -B build-68k \
-  -DCMAKE_TOOLCHAIN_FILE=$RETRO68_TOOLCHAIN/m68k-apple-macos/cmake/retro68.toolchain.cmake \
-  -DPT_PLATFORM=MACTCP -DCLOG_DIR=$CLOG_DIR
-cmake --build build-68k
-
-# PPC Open Transport
-cmake -B build-ppc-ot \
-  -DCMAKE_TOOLCHAIN_FILE=$RETRO68_TOOLCHAIN/powerpc-apple-macos/cmake/retroppc.toolchain.cmake \
-  -DPT_PLATFORM=OT -DCLOG_DIR=$CLOG_DIR
-cmake --build build-ppc-ot
+cmake -B build && cmake --build build       # Linux or macOS: build/csend-posix
+ctest --test-dir build                      # the tests
 ```
 
-## Usage
+The Mac programs need [Retro68](https://github.com/matthewdeaves/Retro68). `RETRO68` is its toolchain folder:
 
-### POSIX
 ```bash
-./build/csend-posix <username>
-
-# Commands
-/list                      # Show connected peers
-/send <peer_num> <message> # Send to specific peer
-/broadcast <message>       # Send to all peers
-/debug                     # Toggle debug output
-/test                      # Run automated test sequence
-/quit                      # Exit
+cmake -B build-68k -DPT_PLATFORM=MACTCP \
+  -DCMAKE_TOOLCHAIN_FILE=$RETRO68/m68k-apple-macos/cmake/retro68.toolchain.cmake
+cmake --build build-68k                     # build-68k/csend-mac.bin and .dsk
 ```
 
-### Classic Mac
+| For | Toolchain file | `PT_PLATFORM` |
+|---|---|---|
+| 68000 and up, System 6 and up | `m68k-apple-macos/cmake/retro68.toolchain.cmake` | `MACTCP` |
+| 68030 and up with Open Transport | `m68k-apple-macos/cmake/retro68.toolchain.cmake` | `OT` |
+| Power Mac with MacTCP | `powerpc-apple-macos/cmake/retroppc.toolchain.cmake` | `MACTCP` |
+| Power Mac with Open Transport | `powerpc-apple-macos/cmake/retroppc.toolchain.cmake` | `OT` |
 
-Deploy `.bin` to real hardware using the [classic-mac-hardware-mcp](https://github.com/matthewdeaves/classic-mac-hardware-mcp) MCP server. The GUI provides a message area, input field, peer list, send button, broadcast checkbox, and debug toggle.
+`-DCSEND_SILENT=ON` makes a Mac program that never beeps.
 
-## Architecture
+## How it is made
 
-csend is a thin UI layer on top of PeerTalk. The SDK handles discovery, connections, and messaging. csend provides the interface.
+| Folder | What is in it |
+|---|---|
+| `shared/` | The chat itself and the conversion of text, the same for all |
+| `posix/` | The terminal program |
+| `classic_mac/` | The Mac program: menus, events and the one window |
+| `mac_ui/` | Three window parts that know nothing of chat |
+| `tests/` | Tests, and a lab that measures whole programs on a made-up network |
 
-```
-posix/              POSIX terminal UI (2-thread: main PT_Poll + stdin input)
-classic_mac/        Classic Mac Toolbox UI (single-threaded event loop)
-shared/             Common definitions, Classic Mac UI components
-MPW_resources/      ResEdit binary resources (.finf/.rsrc metadata)
-```
-
-- **POSIX**: C11, pthreads for stdin only, SPSC ring buffer for command queue
-- **Classic Mac**: C89, `WaitNextEvent` + `PT_Poll` in idle handler
-- **Shared**: `MSG_CHAT` message type, `BUFFER_SIZE` constant
-
-## Demo
+## Videos
 
 - [Latest demo](https://m.youtube.com/watch?v=YHCS2WfRO2Y)
-- [Original demo](https://www.youtube.com/watch?v=_9iXCBZ_FjE)
+- [First demo](https://www.youtube.com/watch?v=_9iXCBZ_FjE)

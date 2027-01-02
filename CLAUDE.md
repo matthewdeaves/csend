@@ -1,115 +1,26 @@
-# CLAUDE.md
+# csend
 
-# CSend Project Information
+Chat on a home network between classic Macs (System 6 to Mac OS 9), Linux and macOS. README.md says what it does and how it is built.
 
-CSend is a cross-platform peer-to-peer chat application written in C, supporting both POSIX systems (Linux/macOS) and Classic Macintosh (System 7.x). Built on the PeerTalk SDK for all networking.
+## Where things belong
 
-## Architecture Overview
+- `shared/chat.c`: everything about the chat and the only file that calls PeerTalk. It draws nothing; it tells a `ChatScreen` what happened.
+- `shared/text.c`: MacRoman and UTF-8, and where a text may be cut. Pure functions. Text is UTF-8 everywhere except in the Mac's windows.
+- `posix/`: one loop, one thread. `screen_words.c` and `screen_json.c` are the two ways to speak; `input.c` is the line being typed.
+- `classic_mac/chat_window.c` joins the chat to the parts in `mac_ui/`. Those must not know of chat or PeerTalk: they may become a library.
 
-The project is a thin UI layer on top of the **PeerTalk SDK** (`$PEERTALK_DIR`, default `~/peertalk`), which handles all networking (discovery, connections, messaging) across POSIX, MacTCP, and OpenTransport platforms.
+## What must stay true
 
-- **`posix/`** - POSIX terminal UI (interactive + machine mode), 2-thread model
-- **`classic_mac/`** - Classic Mac GUI (Dialog Manager, single-threaded event loop)
-- **`shared/`** - Common definitions, shared test framework, Classic Mac UI components
-- **`MPW_resources/`** - ResEdit binary resources (MUST preserve `.finf/` and `.rsrc/` metadata)
+- No line is lost in silence. A line stays in the store of `chat.c` until everyone it is for has confirmed it, and is sent again on a new link. Who leaves without confirming is named to the writer. `PT_OK` from `PT_Send` means "queued", not "arrived".
+- People have numbers that stay the same all evening. Never address anybody by his place in a list.
+- Typed text is read only while `chat_has_room()`.
+- PeerTalk may say "found" once or many times for one machine: do not build on it.
+- On System 6 there are no Apple events: ask Gestalt before calling for anything newer than System 6.
+- A window has to fit 512 x 342. TextEdit holds 32,767 characters, and its rows have to fit a short in dots.
+- No compatibility with older versions of csend. If the messages change, change `APP_ID` in `chat.c`.
 
-### Key Patterns
+## Tests
 
-1. **PeerTalk SDK**: 29-function C89 API. `PT_Init()`, `PT_Poll()`, `PT_Send()`, `PT_Broadcast()`, callbacks for events. Also provides `PT_GetPeerRank()` for deterministic peer ordering and `PT_EnableDebugBroadcast()`/`PT_DebugSend()` for UDP debug output (monitor with `socat -u UDP-RECV:7356,reuseaddr -`)
-2. **POSIX Threading**: Main thread (PT_Poll + command queue processing) + input thread (stdin). PeerTalk is NOT thread-safe — input thread pushes commands to SPSC ring buffer, main thread executes them
-3. **Classic Mac**: Single-threaded. `PT_Poll()` called from `HandleIdleTasks()` in main event loop. Safe to call PT_Send directly
-4. **Message Type**: `#define MSG_CHAT 1` registered with `PT_RegisterMessage(ctx, MSG_CHAT, PT_RELIABLE)`
-5. **Auto-connect**: `on_peer_discovered` callback calls `PT_Connect()` automatically
-6. **Logging**: Uses clog (`$CLOG_DIR`, default `~/clog`) — `CLOG_INFO()`, `CLOG_ERR()`, `CLOG_WARN()`, `CLOG_DEBUG()`
-7. **UI Strategy Pattern**: `ui_operations_t` function pointer struct with `UI_CALL()` macro, two implementations (interactive/machine)
-8. **Peer Indexing**: Connected peers filtered from all peers. `PT_GetPeerCount()` returns ALL peers; iterate and check `PT_GetPeerState(p) == PT_PEER_CONNECTED`
+`ctest` runs what needs no network: text, chat (three machines over a made-up PeerTalk that cuts links and fills up), typing at a terminal. `tests/lab.sh` runs whole programs in a container and measures them; with `-m` the lab drives an emulated Mac. A fault is first shown by a test that fails. After mending, put the fault back once and see the test fail again.
 
-### Dependencies
-
-- **PeerTalk SDK**: `$PEERTALK_DIR` (default `~/peertalk`) — included via CMake `add_subdirectory()`
-- **clog**: `$CLOG_DIR` (default `~/clog`) — minimal C89 logging library
-- **Retro68**: `$RETRO68_TOOLCHAIN` (default `~/Retro68-build/toolchain`) — Classic Mac cross-compiler (fork: github.com/matthewdeaves/Retro68)
-
-### Quick Setup
-
-Run `./setup.sh` to bootstrap all dependencies (Retro68, clog, peertalk) from scratch.
-
-## Build Commands
-
-### POSIX
-```bash
-cmake -B build -DCLOG_DIR=$CLOG_DIR && cmake --build build
-# Output: build/csend-posix
-```
-
-### 68k MacTCP
-```bash
-export RETRO68=$RETRO68_TOOLCHAIN
-cmake -B build-68k \
-  -DCMAKE_TOOLCHAIN_FILE=$RETRO68/m68k-apple-macos/cmake/retro68.toolchain.cmake \
-  -DPT_PLATFORM=MACTCP -DCLOG_DIR=$CLOG_DIR
-cmake --build build-68k
-# Output: build-68k/csend-mac.{APPL,bin,dsk}
-```
-
-### PPC OpenTransport
-```bash
-cmake -B build-ppc-ot \
-  -DCMAKE_TOOLCHAIN_FILE=$RETRO68/powerpc-apple-macos/cmake/retroppc.toolchain.cmake \
-  -DPT_PLATFORM=OT -DCLOG_DIR=$CLOG_DIR
-cmake --build build-ppc-ot
-```
-
-### 68k OpenTransport
-```bash
-cmake -B build-68k-ot \
-  -DCMAKE_TOOLCHAIN_FILE=$RETRO68/m68k-apple-macos/cmake/retro68.toolchain.cmake \
-  -DPT_PLATFORM=OT -DCLOG_DIR=$CLOG_DIR
-cmake --build build-68k-ot
-```
-
-### PPC MacTCP
-```bash
-cmake -B build-ppc-mactcp \
-  -DCMAKE_TOOLCHAIN_FILE=$RETRO68/powerpc-apple-macos/cmake/retroppc.toolchain.cmake \
-  -DPT_PLATFORM=MACTCP -DCLOG_DIR=$CLOG_DIR
-cmake --build build-ppc-mactcp
-```
-
-## Running
-
-### POSIX
-```bash
-./build/csend-posix <username>
-# Commands: /list, /send <peer_num> <msg>, /broadcast <msg>, /debug, /quit, /help, /test
-```
-
-### Machine Mode
-```bash
-./build/csend-posix <username> --machine-mode
-```
-
-### Classic Mac
-Deploy `.bin` or `.APPL` to real Classic Mac hardware using the [classic-mac-hardware-mcp](https://github.com/matthewdeaves/classic-mac-hardware-mcp) MCP server. Never use raw FTP scripts.
-
-## Key Files
-
-| File | Purpose |
-|------|---------|
-| `posix/main.c` | POSIX entry point, 2-thread model |
-| `posix/peertalk_bridge.c` | PT callbacks, command queue (SPSC ring buffer) |
-| `posix/commands.c` | Command handlers (/send, /broadcast, /list, etc.) |
-| `posix/ui_terminal_interactive.c` | Interactive terminal UI |
-| `posix/ui_terminal_machine.c` | JSON machine mode UI |
-| `classic_mac/main.c` | Classic Mac entry point, event loop |
-| `classic_mac/peertalk_bridge.c` | PT callbacks -> AppendToMessagesTE |
-| `classic_mac/dialog.c` | Dialog management, send button handler |
-| `shared/test.c` | Async test framework (index-based peer addressing) |
-| `shared/classic_mac/ui/dialog_peerlist.c` | Peer list using PT_GetPeer* |
-| `CMakeLists.txt` | Build system (POSIX + Classic Mac targets) |
-
-## Important Notes
-
-- **Port conflict**: PeerTalk uses fixed ports 7353-7356. Two instances can't run on the same host without Docker
-- **Resource forks**: `.finf/` and `.rsrc/` folders maintain Mac metadata — preserve these
-- **`__CLASSIC_MAC__` define**: Set by CMakeLists.txt for Classic Mac builds, used in shared/test.c for TickCount() vs time() abstraction
+C, CMake and shell only. The Mac code is C89 and builds without warnings for 68k and PowerPC, each with MacTCP and Open Transport.
