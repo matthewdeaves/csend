@@ -34,5 +34,5 @@ foreach(name test_text test_chat test_input ${LAB})
 endforeach()
 
 add_test(NAME text COMMAND test_text)
-add_test(NAME chat COMMAND test_chat 300)
+add_test(NAME chat COMMAND test_chat 500)
 add_test(NAME typing COMMAND test_input)

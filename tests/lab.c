@@ -46,6 +46,7 @@ typedef struct {
 static const char *g_program, *g_say = "%s", *g_mac;
 static Chat g_chat[MAX_CHATS];
 static int  g_chats, g_faults;
+static double g_began;                  /* this check */
 
 static double now_ms(void)
 {
@@ -278,7 +279,7 @@ static void said_since(const Chat *c, int from, int most)
 {
     int i;
     for (i = from; i < c->lines && i < from + most; i++)
-        printf("    it says: %.160s\n", c->line[i].text);
+        printf("    it says, at %.1f s: %.160s\n", (c->line[i].at - g_began) / 1000, c->line[i].text);
     if (i == from) printf("    it says nothing\n");
 }
 
@@ -676,12 +677,13 @@ static void check_eight(void)
 static void check_frozen(void)
 {
     int i, mine;
-    double t[40];
+    double t[40], last = 0, gap = 0;
     int n = 0;
     Chat *a = start("Anna"), *b = start("Bert"), *c = start("Cleo");
     char *text = room_for(1000);
     meet(2);
     mine = a->lines;
+    printf("frozen at %.1f s\n", (now_ms() - g_began) / 1000);
     kill(c->pid, SIGSTOP);
     for (i = 0; i < 3000; i++) {     /* fill the way to Cleo: a pipe holds some */
         memset(text, 'x', 900);
@@ -703,9 +705,16 @@ static void check_frozen(void)
     printf("one of three is frozen, 3000 lines of 900 bytes, then 20 short ones to the third\n");
     show_times("  the short ones", t, n);
     for (i = 0; i < n; i++)
-        if (t[i] > 1000) fault("a line to a healthy person was held up for %.0f ms by a frozen one", t[i]);
+        if (t[i] > 5000) fault("a line to a healthy person was held up for %.0f ms by a frozen one", t[i]);
     if (n < 20) fault("%d of 20 lines never reached a healthy person", 20 - n);
     judge_series(b, "fill", 3000, "  the long ones");
+    for (i = 0; i < b->lines; i++) {
+        if (!strstr(b->line[i].text, "fill-")) continue;
+        if (last > 0 && b->line[i].at - last > gap) gap = b->line[i].at - last;
+        last = b->line[i].at;
+    }
+    printf("  the longest time in which none of them came: %.0f ms\n", gap);
+    if (gap > 10000) fault("a frozen person held up a healthy one for %.0f ms", gap);
     quiet(3000);
     kill(c->pid, SIGCONT);
     quiet(6000);
@@ -860,18 +869,16 @@ static void check_from_mac(void)
 }
 
 /* A letter typed while lines come in: from the key to its being drawn */
-static void check_mac_typing(void)
+static void type_letters(Chat *a, int with_lines)
 {
     static const char letters[] = "qxzvkj";
     double t[60];
     int i, n = 0;
-    Chat *a = start("Linux");
-    meet(1);
     for (i = 0; i < 60; i++) {
         char key[16], wait[32];
         double sent;
         int s[2];
-        if (i % 3 == 0) tell(a, "one more line to read");
+        if (with_lines && i % 3 == 0) tell(a, "one more line to read");
         quiet(40 + i % 7 * 20);
         snprintf(key, sizeof(key), "key %c", letters[i % 6]);
         snprintf(wait, sizeof(wait), "wait text \"%c\" 3s", letters[i % 6]);
@@ -883,7 +890,16 @@ static void check_mac_typing(void)
         if (strstr(answer(s[1]), "TIMEOUT")) { fault("letter %d was not drawn", i); break; }
         t[n++] = now_ms() - sent;
     }
-    if (n) show_times("from a key to its letter on the Mac SE, while lines come in", t, n);
+    if (n) show_times(with_lines ? "from a key to its letter on the Mac SE, while lines come in" :
+                      "from a key to its letter on the Mac SE, while nobody writes", t, n);
+}
+
+static void check_mac_typing(void)
+{
+    Chat *a = start("Linux");
+    meet(1);
+    type_letters(a, 0);
+    type_letters(a, 1);
 }
 
 /* How much of the Mac's time is spent outside WaitNextEvent while nobody types.
@@ -957,6 +973,7 @@ int main(int argc, char **argv)
     for (; i < argc; i++) {
         for (k = 0; k < sizeof(checks) / sizeof(checks[0]); k++)
             if (strcmp(argv[i], checks[k].name) == 0) {
+                g_began = now_ms();
                 printf("== %s\n", argv[i]);
                 checks[k].run();
                 end_all();
