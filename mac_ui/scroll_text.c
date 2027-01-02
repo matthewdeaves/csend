@@ -286,20 +286,26 @@ Boolean ScrollTextBusy(const ScrollText *st)
     return st->pendingSize > 0 || st->catchingUp || st->drawFrom < st->drawTo;
 }
 
-void ScrollTextStep(ScrollText *st)
+static Boolean Painted(const ScrollText *st)
 {
-    if (st->pendingSize)
+    return !st->catchingUp && st->drawFrom >= st->drawTo;
+}
+
+Boolean ScrollTextStep(ScrollText *st, Boolean paintFirst)
+{
+    if (st->pendingSize && (!paintFirst || Painted(st)))
         Insert(st);
     else if (st->catchingUp)
         CatchUp(st);
     else
         DrawNext(st);
+    return Painted(st);
 }
 
 void ScrollTextShow(ScrollText *st)
 {
     while (ScrollTextBusy(st))
-        ScrollTextStep(st);
+        ScrollTextStep(st, false);
 }
 
 void ScrollTextToEnd(ScrollText *st)
@@ -318,7 +324,7 @@ void ScrollTextAdd(ScrollText *st, const char *text, long size)
         text += some;
         size -= some;
         if (st->pendingSize == SCROLL_TEXT_PENDING)
-            ScrollTextShow(st);
+            Insert(st);                 /* makes room; all of it would take seconds */
     }
 }
 

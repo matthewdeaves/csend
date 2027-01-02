@@ -47,7 +47,9 @@ void    ScrollTextShow(ScrollText *st);
    the text, then the picture moves up once for all of them, then each new row
    is drawn. */
 Boolean ScrollTextBusy(const ScrollText *st);   /* there is a piece to do */
-void    ScrollTextStep(ScrollText *st);
+/* One piece of the work. It puts all text in before it draws, or the other way
+   round with paintFirst. True: what is in the text is on the screen. */
+Boolean ScrollTextStep(ScrollText *st, Boolean paintFirst);
 
 void    ScrollTextToEnd(ScrollText *st);        /* the next steps go to the last row */
 

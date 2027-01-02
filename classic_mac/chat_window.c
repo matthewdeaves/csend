@@ -36,7 +36,8 @@
 #define WARN_ROOM       100         /* then say how many more fit */
 #define TALK_TICKS      (10 * 60)   /* talk goes on so long after a line */
 #define QUIT_TICKS      (4 * 60)
-#define POLL_TICKS      30          /* look at the network so often while drawing */
+#define LOOK_TICKS      3           /* look at the network so often while there is much to do */
+#define SHOW_TICKS      60          /* draw at least so often while lines keep coming */
 
 #define EDGE            6
 #define LIST_WIDTH      132
@@ -51,6 +52,7 @@ static ControlHandle sSend;
 static Rect          sLabel;        /* who gets it, over the field */
 static char          sLabelText[160];
 static Boolean       sOnline, sPeopleChanged, sTalkActive;
+static short         sLinesCame;    /* at the last look at the network */
 static unsigned long sTalked;       /* when somebody last said something */
 
 static short Ask(short alert, const unsigned char *sentence);
@@ -97,10 +99,32 @@ static const char *MacName(int number, char *mac)
 
 /* ------------------------------------------------- what the chat tells us */
 
+/* Many lines may be read in one go. A letter that is typed meanwhile goes before
+   them. Return stays for the main loop, as we are inside PeerTalk here. */
+static void ServeLetters(void)
+{
+    EventRecord event;
+
+    while (OSEventAvail(mDownMask | keyDownMask | autoKeyMask, &event) &&
+           event.what != mouseDown && !(event.modifiers & cmdKey)) {
+        char key = (char)(event.message & charCodeMask);
+
+        if (key == '\r' || key == 3 || !(*sField.text)->active)
+            return;
+        GetOSEvent(keyDownMask | autoKeyMask, &event);
+#ifdef CSEND_PART
+        PartKeyCame(&event);
+#endif
+        ChatWindowKey(key);
+    }
+}
+
 static void LineCame(int from, int only_you, const char *text, size_t size)
 {
     char name[CHAT_NAME_SIZE];
 
+    ServeLetters();
+    sLinesCame++;
     WriteWord(chat_name(from, name));
     WriteWord(only_you ? " (to you only): " : ": ");
     Write(text, size);
@@ -490,28 +514,39 @@ void ChatWindowGoOnline(void)
 }
 
 /* A line takes a Mac SE about 150 ms in all. It is done in small pieces, and the
-   main loop looks for keys between them: a waiting letter goes first. But the
-   network may not wait for long, however much there is to draw. */
+   main loop looks for keys between them: a waiting letter goes first. Between
+   the pieces we also look at the network, as the others only go on when we have
+   confirmed what they sent. Of many lines that come together most have run off
+   the top before anybody could read them: so all go into the text first, and
+   then what can be seen is drawn, once. */
 ChatWindowPace ChatWindowWork(void)
 {
-    static unsigned long polled = 0;
+    static unsigned long looked = 0, shown = 0;
+    static Boolean       again = false;     /* the chat has more to do at once */
+    static Boolean       alone = false;     /* and it was one line, when nothing else was going on */
+    unsigned long        now = TickCount();
+    Boolean              busy = ScrollTextBusy(&sTalk);
 
-    if (ScrollTextBusy(&sTalk) && TickCount() - polled < POLL_TICKS) {
-        ScrollTextStep(&sTalk);
+    if (busy && (again ? alone : now - looked < LOOK_TICKS)) {
+        if (ScrollTextStep(&sTalk, now - shown >= SHOW_TICKS))
+            shown = now;
         SetLabel();
         PART_DID(PART_DRAWING);
     } else {
-        polled = TickCount();
-        chat_poll(polled * 50 / 3);
-        PART_DID(PART_NETWORK);
 #ifdef CSEND_PART
-        part_looked(TickCount() * 50 / 3);
+        if (!again)
+            part_looked(now * 50 / 3);
 #endif
+        looked = now;
+        sLinesCame = 0;
+        again = chat_poll(now * 50 / 3) != 0;
+        alone = !busy && sLinesCame == 1;
+        PART_DID(PART_NETWORK);
         if (sPeopleChanged)
             ShowPeople();
         PART_DID(PART_DRAWING);
     }
-    if (ScrollTextBusy(&sTalk))
+    if (again || ScrollTextBusy(&sTalk))
         return kBusy;
     return chat_waiting() || TickCount() - sTalked < TALK_TICKS ? kTalking : kQuiet;
 }
