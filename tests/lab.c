@@ -5,9 +5,10 @@
  * types.
  *
  *   lab PROGRAM [-s FORMAT] CHECK...    each program in a network of its own
- *   lab PROGRAM -m SOCKET -b BRIDGE -n NET CHECK...   beside an emulated Mac: SOCKET
+ *   lab PROGRAM -m SOCKET -b BRIDGE -n NET -c PORT CHECK...   beside an emulated Mac: SOCKET
  *                                       is the emulator's control, BRIDGE the
- *                                       Mac's network, NET its first three numbers
+ *                                       Mac's network, NET its first three numbers,
+ *                                       PORT the Mac's own port at the bridge
  *
  * Needs the right to make networks (root in a container with SYS_ADMIN and
  * NET_ADMIN) and the `ip` program. tests/lab.sh starts it that way.
@@ -44,7 +45,7 @@ typedef struct {
     size_t have, size;
 } Chat;
 
-static const char *g_program, *g_say = "%s", *g_mac, *g_bridge = "lab", *g_net = "10.99.0";
+static const char *g_program, *g_say = "%s", *g_mac, *g_bridge = "lab", *g_net = "10.99.0", *g_cable;
 static Chat g_chat[MAX_CHATS];
 static int  g_chats, g_faults;
 static double g_began;                  /* this check */
@@ -231,25 +232,25 @@ static Chat *start(const char *name)
     return c;
 }
 
-static void end_all(void)
+static void end_last(void)
 {
-    int i, k;
-    for (i = 0; i < g_chats; i++) {
-        kill(g_chat[i].pid, SIGKILL);
-        waitpid(g_chat[i].pid, NULL, 0);
-        if (g_chat[i].holder > 0) {
-            kill(g_chat[i].holder, SIGKILL);
-            waitpid(g_chat[i].holder, NULL, 0);
-        }
-        close(g_chat[i].in);
-        if (g_chat[i].out >= 0) close(g_chat[i].out);
-        for (k = 0; k < g_chat[i].lines; k++) free(g_chat[i].line[k].text);
-        free(g_chat[i].line);
-        free(g_chat[i].part);
+    Chat *c = &g_chat[--g_chats];
+    int k;
+    kill(c->pid, SIGKILL);
+    waitpid(c->pid, NULL, 0);
+    if (c->holder > 0) {
+        kill(c->holder, SIGKILL);
+        waitpid(c->holder, NULL, 0);
     }
-    for (i = 0; i < g_chats; i++) shell("ip link del v%d 2>/dev/null; true", i);
-    g_chats = 0;
+    close(c->in);
+    if (c->out >= 0) close(c->out);
+    for (k = 0; k < c->lines; k++) free(c->line[k].text);
+    free(c->line);
+    free(c->part);
+    shell("ip link del v%d 2>/dev/null; true", c->number);
 }
+
+static void end_all(void) { while (g_chats > 0) end_last(); }
 
 static void cable(const Chat *c, int in) { shell("ip link set v%d %s", c->number, in ? "up" : "down"); }
 
@@ -529,6 +530,58 @@ static void check_cable(void)
     }
 }
 
+/* Until a line of a's is on b's screen again: seconds */
+static double flows_again(Chat *a, Chat *b, const char *probe)
+{
+    double back = now_ms();
+    int from = b->lines;
+    do tell(a, probe);
+    while (listen_for(b, from, probe, 250) < 0 && now_ms() - back < 60000);
+    return (now_ms() - back) / 1000;
+}
+
+/* A computer sleeps, and its address changes, while csend is open */
+static void check_sleep(void)
+{
+    Chat *a = start("Anna"), *b = start("Bert");
+    int mine, from, i, told;
+    double s, typed_at;
+    meet(1);
+    for (i = 0; i < 2; i++) {
+        mine = a->lines;
+        from = b->lines;
+        if (i == 0) {
+            kill(b->pid, SIGSTOP);
+            quiet(1000);
+            tell(a, "while-away-0");
+            quiet(59000);
+            kill(b->pid, SIGCONT);
+        } else {
+            shell("nsenter -t %d -n sh -c 'ip addr flush dev eth0; ip addr add %s.%d/24 brd + dev eth0; "
+                  "ip route add 255.255.255.255/32 dev eth0'", (int)b->holder, g_net, 150);
+            tell(a, "while-away-1");
+        }
+        typed_at = now_ms();
+        s = flows_again(a, b, i ? "probe-1" : "probe-0");
+        printf("%s: lines arrive again after %.1f s\n", i ? "another address" : "60 s of sleep", s);
+        if (s > 15) fault("they do not find each other again within 15 s");
+        quiet(5000);
+        told = -1;
+        if (count(b, from, i ? "while-away-1" : "while-away-0") != 1) {
+            told = listen_for(a, mine, "may not have got", 90000);
+            if (told < 0) fault("a line lost in silence");
+        }
+        if (told >= 0) printf("  the writer hears after %.0f s that the line typed meanwhile may not have arrived\n",
+                              (a->line[told].at - typed_at) / 1000);
+        said_since(a, mine, 5);
+        printf("  the other:\n");
+        said_since(b, from, 5);
+        from = a->lines;
+        tell(b, i ? "answer-1" : "answer-0");
+        if (listen_for(a, from, i ? "answer-1" : "answer-0", 5000) < 0) fault("no answer comes");
+    }
+}
+
 static void check_leave(void)
 {
     int from;
@@ -776,6 +829,42 @@ static int gave_up(const char *reply)
     return !*reply || strstr(reply, "TIMEOUT") || strstr(reply, "powered off");
 }
 
+/* Ticks, out of "$0000016A: 0012 3456" */
+static unsigned ticks_in(const char *reply)
+{
+    unsigned high, low;
+    const char *p = strchr(reply, ':');
+    return p && sscanf(p + 1, "%x %x", &high, &low) == 2 ? high << 16 | low : 0;
+}
+
+/* The emulated Mac's clock in ms. On a busy computer it runs slower than a real
+   one, so what belongs to the Mac is timed and paced by it. */
+static double mac_ms(const char *reply) { return ticks_in(reply) * 1000.0 / 60.15; }
+static double mac_now(void) { return mac_ms(mac("raw", "x/2w 0x16A")); }
+
+static void mac_quiet(double ms)
+{
+    double until = mac_now() + ms;
+    do quiet(5); while (mac_now() < until);
+}
+
+/* Sends `text`; from then until the Mac draws `sign`: ms of the Mac, or -1 */
+static double drawn_after(Chat *a, const char *text, const char *sign, int seconds)
+{
+    char wait[64];
+    double sent, drawn;
+    int s[3];
+    snprintf(wait, sizeof(wait), "wait text \"%s\" %ds", sign, seconds);
+    s[0] = ask_mac("raw", "x/2w 0x16A");
+    s[1] = ask_mac("raw", wait);
+    s[2] = ask_mac("raw", "x/2w 0x16A");
+    sent = mac_ms(answer(s[0]));
+    tell(a, text);
+    if (gave_up(answer(s[1]))) { close(s[2]); return -1; }
+    drawn = mac_ms(answer(s[2]));
+    return drawn - sent;
+}
+
 /* The Mac shows a line: from our Return to its being drawn */
 static void check_to_mac(void)
 {
@@ -784,36 +873,14 @@ static void check_to_mac(void)
     Chat *a = start("Linux");
     meet(1);
     for (i = 0; i < 50; i++) {
-        char text[32], wait[64];
-        double sent;
-        pid_t other;
+        char text[32];
+        quiet(170 + i % 11 * 23);
         snprintf(text, sizeof(text), "zz%dq", i);
-        snprintf(wait, sizeof(wait), "wait text \"%s\" 4s", text);
-        other = fork();         /* sends it while this one waits at the emulator */
-        if (other == 0) { usleep(150000 + (unsigned)i % 11 * 23000); tell(a, text); _exit(0); }
-        sent = now_ms() + 150 + i % 11 * 23;
-        if (gave_up(mac("raw", wait))) fault("line %d not drawn within 4 s", i);
-        else t[n++] = now_ms() - sent;
-        waitpid(other, NULL, 0);
-        quiet(20);
+        t[n] = drawn_after(a, text, text, 4);
+        if (t[n] < 0) { fault("line %d not drawn within 4 s", i); break; }
+        n++;
     }
-    show_times("from Return on Linux to the line drawn on the Mac SE", t, n);
-}
-
-/* Sends `text` while this program waits for the Mac to draw `sign`; ms, or -1 */
-static double drawn_after(Chat *a, const char *text, const char *sign, int seconds)
-{
-    char wait[64];
-    const char *reply;
-    double sent;
-    int s;
-    snprintf(wait, sizeof(wait), "wait text \"%s\" %ds", sign, seconds);
-    s = ask_mac("raw", wait);
-    usleep(150000);
-    sent = now_ms();
-    tell(a, text);
-    reply = answer(s);
-    return gave_up(reply) ? -1 : now_ms() - sent;
+    if (n) show_times("from Return on Linux to the line drawn on the Mac SE", t, n);
 }
 
 /* A burst, and a text that is long full */
@@ -834,7 +901,7 @@ static void check_mac_full(void)
         char text[96];
         snprintf(text, sizeof(text), "%d: the quick brown fox jumps over the lazy dog, and back", i);
         tell(a, text);
-        quiet(350);
+        mac_quiet(350);
     }
     quiet(15000);
     for (i = 0; i < 20; i++) {
@@ -870,14 +937,6 @@ static void check_from_mac(void)
         else fault("line %d from the Mac did not arrive", i);
     }
     show_times("from Return on the Mac SE to Linux", t, n);
-}
-
-/* The low word of Ticks, out of "$0000016A: 0012 3456" */
-static unsigned ticks_in(const char *reply)
-{
-    unsigned high, low;
-    const char *p = strchr(reply, ':');
-    return p && sscanf(p + 1, "%x %x", &high, &low) == 2 ? high << 16 | low : 0;
 }
 
 /* A letter typed while lines come in: from the key to its being drawn */
@@ -944,6 +1003,15 @@ static void check_mac_save(void)
     mac("raw", "key cmd-.");
 }
 
+/* ": " and the sign, as only the text in the window has it */
+static int mac_has(const char *sign)
+{
+    char find[200], *p = find;
+    p += sprintf(p, "find 0x10000 0x3f0000 0x3A 0x20");
+    for (; *sign; sign++) p += sprintf(p, " 0x%02X", (unsigned char)*sign);
+    return !strstr(mac("raw", find), "not found");
+}
+
 /* Seven others write to the Mac, and somebody writes there too: a minute of
    lively talk, then everybody pastes six lines at once */
 static void check_mac_eight(void)
@@ -952,7 +1020,7 @@ static void check_mac_eight(void)
     Chat  *who[OTHERS];
     char   text[200], sign[OTHERS][16], name[16];
     int    i, k, from[OTHERS], arrived = 0, typed_lines = 0;
-    double began, ms, longest = 0;
+    double began, ms, longest;
 
     for (i = 0; i < OTHERS; i++) {
         snprintf(name, sizeof(name), "Person %d", i + 1);
@@ -961,14 +1029,14 @@ static void check_mac_eight(void)
     meet(OTHERS);                       /* six programs and the Mac */
     for (i = 0; i < OTHERS; i++) from[i] = who[i]->lines;
     for (k = 0; k < MINUTE; k++) {      /* each a line every three seconds */
-        began = now_ms();
+        began = mac_now();
         if (k % 4 == 0) { snprintf(text, sizeof(text), "mz%dz", typed_lines++); mac("type", text); mac("raw", "key return"); }
         for (i = 0; i < OTHERS; i++) {
             snprintf(text, sizeof(text), "line %d of a lively talk, as people write", k);
             tell(who[i], text);
-            quiet(350);
+            mac_quiet(350);
         }
-        if (now_ms() - began < 3000) quiet(3000 - (now_ms() - began));
+        if (mac_now() - began < 3000) mac_quiet(3000 - (mac_now() - began));
     }
     ms = drawn_after(who[0], "zzlivelyq", "zzlivelyq", 15);
     printf("after a minute of eight people talking, 2.3 lines a second: the next line is drawn on the Mac SE after %.0f ms\n", ms);
@@ -977,21 +1045,93 @@ static void check_mac_eight(void)
         for (k = 0; k < typed_lines; k++) { snprintf(text, sizeof(text), "mz%dz", k); arrived += count(who[i], from[i], text) == 1; }
     printf("lines typed on the Mac meanwhile that arrived once at each of %d: %d of %d\n", OTHERS, arrived, OTHERS * typed_lines);
     if (arrived != OTHERS * typed_lines) fault("a line from the Mac is missing or double");
-    mac("raw", "clear");
-    began = now_ms();
+    began = mac_now();
     for (i = 0; i < OTHERS; i++) {
         for (k = 0; k < PASTE - 1; k++) { snprintf(text, sizeof(text), "paste %d of six", k); tell(who[i], text); }
         snprintf(sign[i], sizeof(sign[i]), "ze%dq", i);
         tell(who[i], sign[i]);
     }
-    for (i = 0; i < OTHERS; i++) {
-        snprintf(text, sizeof(text), "wait text \"%s\" 40s", sign[i]);
-        if (gave_up(mac("raw", text))) { fault("the last line of person %d is not drawn", i + 1); return; }
-        ms = now_ms() - began;
-        if (ms > longest) longest = ms;
-    }
-    printf("seven people paste six lines each at once: all 42 are drawn on the Mac SE after %.0f ms\n", longest);
+    for (i = 0; i < OTHERS; i++)        /* lines that are pushed up at once are never drawn */
+        while (!mac_has(sign[i])) {
+            if (mac_now() - began > 60000) { fault("the last line of person %d is not in the Mac's text", i + 1); return; }
+            mac_quiet(500);
+        }
+    if (drawn_after(who[0], "zzafterq", "zzafterq", 20) < 0) fault("the next line is not drawn");
+    longest = mac_now() - began;
+    printf("seven people paste six lines each at once: all 42 and one more are shown on the Mac SE after %.0f ms\n", longest);
     if (longest > 10000) fault("the Mac does not catch up within 10 s");
+}
+
+/* The Mac's cable is out for a while (g_cable, its port at the bridge) */
+static void check_mac_cable(void)
+{
+    static const int away[] = { 3, 12, 30 };
+    Chat *a = start("Linux");
+    int i, from;
+    meet(1);
+    for (i = 0; i < 3; i++) {
+        char wait[64], probe[16];
+        struct pollfd reply;
+        double back;
+        from = a->lines;
+        shell("ip link set %s down", g_cable);
+        quiet(1000);
+        tell(a, "sent while the cable is out");
+        quiet(away[i] * 1000 - 1000);
+        snprintf(probe, sizeof(probe), "zc%dq", i);
+        snprintf(wait, sizeof(wait), "wait text \"%s\" 60s", probe);
+        reply.fd = ask_mac("raw", wait);
+        reply.events = POLLIN;
+        shell("ip link set %s up", g_cable);
+        back = now_ms();
+        do { tell(a, probe); quiet(1); } while (poll(&reply, 1, 1000) == 0);
+        if (gave_up(answer(reply.fd))) { fault("no line reaches the Mac any more"); return; }
+        printf("the Mac's cable out for %d s: lines are on its screen again %.1f s after it is back\n",
+               away[i], (now_ms() - back) / 1000);
+        if (now_ms() - back > 15000) fault("more than 15 s");
+        quiet(8000);
+        said_since(a, from, 4);
+    }
+}
+
+/* "$000002AA: 1234 5678" */
+static unsigned long_at(unsigned address)
+{
+    char look[32];
+    snprintf(look, sizeof(look), "x/2w 0x%X", address);
+    return ticks_in(mac("raw", look));
+}
+
+/* An evening in a few minutes: many lines and many comings and goings, and how
+   much of the program's heap is free (ApplZone, zcbFree) */
+static void check_mac_evening(void)
+{
+    enum { ROUNDS = 6, LINES = 500 };
+    unsigned room[ROUNDS + 1];
+    char text[120];
+    int i, k;
+    Chat *a = start("Linux");
+    meet(1);
+    for (k = 0; k <= ROUNDS; k++) {
+        room[k] = long_at(long_at(0x2AA) + 12);
+        printf("free in the Mac's heap after %d lines and %d visits: %u bytes\n", k * LINES, k * 2, room[k]);
+        if (k == ROUNDS) break;
+        for (i = 0; i < 2; i++) {
+            Chat *b = start("Visitor");
+            quiet(8000);
+            say(b, "/quit");
+            quiet(2000);
+            end_last();
+        }
+        for (i = 0; i < LINES; i++) {
+            snprintf(text, sizeof(text), "%d: what people write to each other on an evening", k * LINES + i);
+            tell(a, text);
+            mac_quiet(200);
+        }
+        quiet(5000);
+    }
+    if (room[ROUNDS] + 2048 < room[2]) fault("free memory falls: %u bytes less", room[2] - room[ROUNDS]);
+    if (drawn_after(a, "zzeveningq", "zzeveningq", 15) < 0) fault("no line is drawn any more");
 }
 
 /* How much of the Mac's time is spent outside WaitNextEvent while nobody types.
@@ -1042,12 +1182,26 @@ static void check_mac_idle(void)
 static const struct { const char *name; void (*run)(void); } checks[] = {
     { "latency", check_latency }, { "idle", check_idle2 }, { "idle8", check_idle8 },
     { "paste", check_paste }, { "quit", check_quit }, { "long", check_long },
-    { "cable", check_cable }, { "leave", check_leave }, { "person", check_wrong_person },
+    { "cable", check_cable }, { "sleep", check_sleep }, { "leave", check_leave }, { "person", check_wrong_person },
     { "names", check_same_name }, { "accents", check_accents }, { "evening", check_evening },
     { "eight", check_eight }, { "frozen", check_frozen }, { "alone", check_alone },
     { "to-mac", check_to_mac }, { "from-mac", check_from_mac }, { "mac-idle", check_mac_idle }, { "mac-full", check_mac_full },
     { "mac-typing", check_mac_typing }, { "mac-save", check_mac_save }, { "mac-eight", check_mac_eight },
+    { "mac-cable", check_mac_cable }, { "mac-evening", check_mac_evening },
 };
+
+/* A figure from the emulated Mac means something only if its clock kept up */
+static void mac_clock(int end)
+{
+    static double real;
+    static unsigned ticks;
+    unsigned now = ticks_in(mac("raw", "x/2w 0x16A"));
+    if (now == 0) return;               /* the emulator has ended */
+    if (end) printf("  the Mac's clock meanwhile: %.0f %% of a real one\n",
+                    100.0 * (now - ticks) / 60.15 / ((now_ms() - real) / 1000));
+    ticks = now;
+    real = now_ms();
+}
 
 int main(int argc, char **argv)
 {
@@ -1055,11 +1209,12 @@ int main(int argc, char **argv)
     int i;
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGPIPE, SIG_IGN);
-    if (argc < 3) { fprintf(stderr, "usage: lab PROGRAM [-s FORMAT] [-m SOCKET -b BRIDGE -n NET] CHECK...\n"); return 2; }
+    if (argc < 3) { fprintf(stderr, "usage: lab PROGRAM [-s FORMAT] [-m SOCKET -b BRIDGE -n NET -c PORT] CHECK...\n"); return 2; }
     g_program = argv[1];
     for (i = 2; i + 1 < argc && argv[i][0] == '-'; i += 2) {
         if (argv[i][1] == 's') g_say = argv[i + 1];
         else if (argv[i][1] == 'b') g_bridge = argv[i + 1];
+        else if (argv[i][1] == 'c') g_cable = argv[i + 1];
         else if (argv[i][1] == 'n') g_net = argv[i + 1];
         else g_mac = argv[i + 1];
     }
@@ -1069,7 +1224,9 @@ int main(int argc, char **argv)
             if (strcmp(argv[i], checks[k].name) == 0) {
                 g_began = now_ms();
                 printf("== %s\n", argv[i]);
+                if (g_mac) mac_clock(0);
                 checks[k].run();
+                if (g_mac) mac_clock(1);
                 end_all();
                 break;
             }
