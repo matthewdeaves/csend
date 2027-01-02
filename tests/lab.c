@@ -919,20 +919,34 @@ static void check_to_mac(void)
     if (n) show_times("from Return on Linux to the line drawn on the Mac SE", t, n);
 }
 
-/* A burst, and a text that is long full */
+/* Forty lines at once, three times */
+static void check_mac_burst(void)
+{
+    double ms;
+    int i, k;
+    Chat *a = start("Linux");
+    meet(1);
+    for (k = 0; k < 3; k++) {
+        ms = -1;
+        for (i = 0; i < 40; i++) {
+            char text[64];
+            snprintf(text, sizeof(text), "burst %d of forty lines sent at once", i);
+            if (i < 39) { tell(a, text); quiet(12); }
+            else { snprintf(text, sizeof(text), "zzburst%dq", k); ms = drawn_after(a, text, text, 60); }
+        }
+        printf("the last of 40 lines sent in half a second is drawn on the Mac SE after %.0f ms\n", ms);
+        if (ms < 0 || ms > 2500) fault("more than 2.5 s");
+        quiet(3000);
+    }
+}
+
+/* A text that is long full */
 static void check_mac_full(void)
 {
     double ms = -1, t[20];
     int i, n = 0;
     Chat *a = start("Linux");
     meet(1);
-    for (i = 0; i < 40; i++) {
-        char text[64];
-        snprintf(text, sizeof(text), "burst %d of forty lines sent at once", i);
-        if (i < 39) { tell(a, text); quiet(12); }
-        else ms = drawn_after(a, "zzburstq", "zzburstq", 60);
-    }
-    printf("the last of 40 lines sent in half a second is drawn on the Mac SE after %.0f ms\n", ms);
     for (i = 0; i < 700; i++) {
         char text[96];
         snprintf(text, sizeof(text), "%d: the quick brown fox jumps over the lazy dog, and back", i);
@@ -949,6 +963,34 @@ static void check_mac_full(void)
         quiet(50);
     }
     if (n) show_times("with a full text, from Return on Linux to drawn on the Mac SE", t, n);
+}
+
+/* The text is full and loses its oldest quarter: the line that brings it about
+   must not take seconds, as nobody can type meanwhile */
+static void check_mac_drop(void)
+{
+    enum { LINES = 150 };
+    double t[LINES];
+    char text[128];
+    int i, n = 0;
+    Chat *a = start("Linux");
+    meet(1);
+    for (i = 0; i < 230; i++) {
+        snprintf(text, sizeof(text), "%d: the quick brown fox jumps over the lazy dog, and back, and then again and again and once more", i);
+        tell(a, text);
+        mac_quiet(330);
+    }
+    quiet(8000);
+    for (i = 0; i < LINES; i++) {
+        char sign[16];
+        snprintf(sign, sizeof(sign), "zd%dq", i);
+        snprintf(text, sizeof(text), "%s quick brown fox jumps over the lazy dog, and back, and then again and again", sign);
+        t[n] = drawn_after(a, text, sign, 15);
+        if (t[n] < 0) { fault("line %d not drawn within 15 s", i); break; }
+        n++;
+    }
+    if (n) show_times("while the oldest quarter of a full text goes, from Return on Linux to drawn on the Mac SE", t, n);
+    for (i = 0; i < n; i++) if (t[i] > 1000) { fault("line %d took %.0f ms", i, t[i]); break; }
 }
 
 /* The Mac sends a line: its field gets a word and Return */
@@ -1159,7 +1201,7 @@ static void check_mac_eight(void)
     if (drawn_after(who[0], "zzafterq", "zzafterq", 20) < 0) fault("the next line is not drawn");
     longest = mac_now() - began;
     printf("seven people paste six lines each at once: all 42 and one more are shown on the Mac SE after %.0f ms\n", longest);
-    if (longest > 10000) fault("the Mac does not catch up within 10 s");
+    if (longest > 2800) fault("more than 2.8 s");
 }
 
 /* The Mac's cable is out for a while (g_cable, its port at the bridge) */
@@ -1256,13 +1298,48 @@ static void mac_click(int x, int y)
     quiet(200);
 }
 
+/* Three people send 100 lines each as fast as they can. A letter may have to wait for the lines
+   that one look at the network brings, but not for the drawing of all. */
+static void check_mac_flood(void)
+{
+    enum { TIMES = 20, MOST_MS = 250 };
+    Chat  *who[3] = { start("Anna"), start("Ben"), start("Carla") };
+    double t[TIMES];
+    char   text[80];
+    int    i, n;
+    meet(3);
+    fill_window(who[0]);
+    for (i = 0; i < 300; i++) {
+        snprintf(text, sizeof(text), "line %d of very many that come faster than a Mac SE can draw", i);
+        tell(who[i % 3], text);
+    }
+    for (n = 0; n < TIMES; n++) {
+        unsigned before, after;
+        int s[4];
+        mac("raw", "clear");
+        s[0] = ask_mac("raw", "x/2w 0x16A");
+        s[1] = ask_mac("raw", "key q");
+        s[2] = ask_mac("raw", "wait text \"q\" 15s");
+        s[3] = ask_mac("raw", "x/2w 0x16A");
+        before = ticks_in(answer(s[0]));
+        answer(s[1]);
+        if (gave_up(answer(s[2]))) { fault("the letter was not drawn within 15 s"); return; }
+        after = ticks_in(answer(s[3]));
+        t[n] = (after - before) * 1000.0 / 60.15;
+        mac_quiet(310 + n % 7 * 45);
+    }
+    show_times("from a key to its letter while 300 lines come at once", t, n);
+    for (i = 0; i < n; i++)
+        if (t[i] > MOST_MS) { fault("a letter waited for %.0f ms", t[i]); break; }
+}
+
 /* What csend draws in pieces and ahead of TextEdit is the same picture as the
    whole window drawn anew, which an alert that is closed brings about. The caret
    blinks, so the two are compared until they are equal */
 static void check_mac_redraw(void)
 {
-    static const char words[] = "then they told them to take the train to the town that they thought the "
-                                "teachers took, with averyveryveryveryveryveryveryveryveryveryveryveryverylongone in between ";
+    static const char words[] = "qxzvkj qxzvkj qxzvkj qxzvkj qxzvkj qxzvkj qxzvkj qxzvkj qxzvkj qxzvkj "
+                                "qxzvkj qxzvkj then they took the averyveryveryveryveryveryveryveryveryverylongone ";
     Chat *a = start("Linux");
     size_t i;
     int    k, same = 0;
@@ -1298,7 +1375,7 @@ static void check_mac_redraw(void)
         }
         same++;
     }
-    printf("the window after typing 160 signs with lines between them is the same as drawn anew: %d of 3 times\n", same);
+    printf("the window after typing 150 signs with lines between them is the same as drawn anew: %d of 3 times\n", same);
 }
 
 /* What the Mac has in its field is sent, and has to arrive like this */
@@ -1340,6 +1417,15 @@ static void check_mac_edit(void)
     sends(a, "typing over what is selected", "Mac: second");
 }
 
+static void tell_long(Chat *a, const char *begin, int size)
+{
+    char text[200];
+    int  n = snprintf(text, sizeof(text), "%s", begin);
+
+    while (n < size) n += snprintf(text + n, sizeof(text) - (size_t)n, "and more ");
+    tell(a, text);
+}
+
 /* Somebody reads further up while lines come: the text stays, and he is told */
 static void check_mac_reading(void)
 {
@@ -1358,8 +1444,26 @@ static void check_mac_reading(void)
            mac_drew("New lines below") ? "\"New lines below\" appears" : "nothing says so");
     if (mac_drew("zhiddenq") || !mac_drew("New lines below")) fault("reading further up is disturbed, or nobody is told");
     mac("shot", "below");
+    for (i = 0; i < 60; i++) tell(a, "zhiddenq, and sixty come at once");
+    mac_quiet(8000);
+    if (mac_drew("zhiddenq")) fault("sixty lines at once disturb who reads further up");
+    else printf("sixty more at once: the text stays where it is\n");
     for (i = 0; i < 20; i++) mac_click(493, 253);
     if (!mac_drew("zhiddenq")) fault("the new lines cannot be reached");
+    /* a full text loses its oldest quarter; what is read has to stay all the same */
+    mac("type", "to the end");
+    mac_key("return");
+    for (i = 0; i < 220; i++) { snprintf(text, sizeof(text), "zoldq %d ", i); tell_long(a, text, 150); mac_quiet(400); }
+    mac_quiet(5000);
+    for (i = 0; i < 6; i++) mac_click(493, 54);
+    mac_quiet(2000);
+    mac("shot", "place");
+    mac("raw", "clear text");
+    for (i = 0; i < 60; i++) { tell_long(a, "zlateq ", 150); mac_quiet(400); }
+    mac_quiet(5000);
+    mac("shot", "place-after");
+    if (mac_drew("zlateq") || mac_drew("zoldq")) fault("who reads further up loses his place when the oldest lines go");
+    else printf("the oldest lines of a full text go meanwhile: what is read stays where it is\n");
 }
 
 /* A line, and Command-Q at once: the last check, the program ends */
@@ -1519,7 +1623,7 @@ static const struct { const char *name; void (*run)(void); } checks[] = {
     { "mac-typing", check_mac_typing }, { "mac-save", check_mac_save }, { "mac-eight", check_mac_eight },
     { "mac-cable", check_mac_cable }, { "mac-evening", check_mac_evening },
     { "mac-edit", check_mac_edit }, { "mac-reading", check_mac_reading }, { "mac-quit", check_mac_quit },
-    { "mac-pictures", check_mac_pictures }, { "mac-order", check_mac_order }, { "mac-redraw", check_mac_redraw }, { "mac-first", check_mac_first }, { "mac-saved", check_mac_saved }, { "port", check_port },
+    { "mac-burst", check_mac_burst }, { "mac-drop", check_mac_drop }, { "mac-pictures", check_mac_pictures }, { "mac-order", check_mac_order }, { "mac-flood", check_mac_flood }, { "mac-redraw", check_mac_redraw }, { "mac-first", check_mac_first }, { "mac-saved", check_mac_saved }, { "port", check_port },
 };
 
 /* A figure from the emulated Mac means something only if its clock kept up */
