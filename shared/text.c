@@ -23,6 +23,19 @@ static const unsigned short mac_high[128] = {
     0x00AF, 0x02D8, 0x02D9, 0x02DA, 0x00B8, 0x02DD, 0x02DB, 0x02C7
 };
 
+/* The same signs in the order of their numbers, for looking one up: places in
+   mac_high. */
+static const unsigned char mac_order[128] = {
+     74,  65,  34,  35,  52,  36,  44,  41,  59,  71,  66,  40, 120,  33,  49,  43,
+     53,  38,  97, 124,  60,  72,  64,  75, 103, 101,  76,   0,   1,  46,   2, 105,
+      3, 102, 104, 109, 106, 107, 108,   4, 113, 110, 111,  77,   5,  47, 116, 114,
+    115,   6,  39,   8,   7,   9,  11,  10,  12,  62,  13,  15,  14,  16,  17,  19,
+     18,  20,  21,  22,  24,  23,  25,  27,  26,  86,  63,  29,  28,  30,  31,  88,
+    117,  78,  79,  89,  68, 118, 127, 121, 122, 123, 126, 119, 125,  61,  57,  80,
+     81,  84,  85,  98,  82,  83,  99,  32,  96,  37,  73, 100,  92,  93,  90,  91,
+     42,  54,  70,  56,  55,  67,  48,  58,  69,  45,  50,  51,  87, 112,  94,  95
+};
+
 /* Near equals of signs a Mac lacks but people paste. */
 static const struct { unsigned short sign; unsigned char mac; } mac_near[] = {
     { 0x00A4, 0xDB },   /* currency: what $DB was before the euro */
@@ -114,15 +127,21 @@ size_t text_from_mac(const unsigned char *mac, size_t len, char *utf8, size_t ro
 
 static unsigned char mac_for(unsigned long sign)
 {
-    size_t i;
+    size_t i, low = 0, high = 128;
 
     if (is_control(sign))
         return ' ';
     if (sign < 0x80)
         return (unsigned char)sign;
-    for (i = 0; i < 128; i++)
-        if (mac_high[i] == sign)
-            return (unsigned char)(0x80 + i);
+    while (low < high) {                /* by halves: a Mac SE needs 1 ms for 128 steps */
+        i = (low + high) / 2;
+        if (mac_high[mac_order[i]] == sign)
+            return (unsigned char)(0x80 + mac_order[i]);
+        if (mac_high[mac_order[i]] < sign)
+            low = i + 1;
+        else
+            high = i;
+    }
     for (i = 0; i < sizeof(mac_near) / sizeof(mac_near[0]); i++)
         if (mac_near[i].sign == sign)
             return mac_near[i].mac;
