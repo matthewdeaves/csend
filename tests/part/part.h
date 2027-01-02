@@ -23,12 +23,19 @@ typedef struct {
     void      (*type)(int on);              /* keys come by themselves */
 } PartHost;
 
+/* What the program does, piece after piece. */
+typedef enum {
+    PART_SYSTEM, PART_EVENTS, PART_NETWORK, PART_DRAWING, PART_SENDING, PART_REPORT, PART_ITSELF,
+    PART_PIECES
+} PartPiece;
+
 /* `others`: go on as soon as so many are here. All have to be gentle, or none. */
 void part_start(const PartHost *host, int others, int gentle, unsigned long id);
 void part_line(int from, int only_you, const char *text, size_t len);
 void part_notice(const char *sentence);
-void part_key(unsigned long ms);            /* a typed letter was drawn after */
-void part_looked(unsigned long ms);          /* PT_Poll was called */
+void part_key(unsigned long came, unsigned long now);    /* a typed letter was drawn */
+void part_looked(unsigned long now);         /* PT_Poll was called */
+void part_did(PartPiece what, unsigned long now);   /* since the last call; it ends now */
 int  part_turn(unsigned long now);          /* 0: played to the end, quit */
 
 #endif

@@ -23,6 +23,9 @@
 #include "text.h"
 #ifdef CSEND_PART
 #include "part_mac.h"
+#define PART_DID(what) PartDid(what)
+#else
+#define PART_DID(what) ((void)0)
 #endif
 
 #define kMessageAlert   128
@@ -33,6 +36,7 @@
 #define WARN_ROOM       100         /* then say how many more fit */
 #define TALK_TICKS      (10 * 60)   /* talk goes on so long after a line */
 #define QUIT_TICKS      (4 * 60)
+#define POLL_TICKS      30          /* look at the network so often while drawing */
 
 #define EDGE            6
 #define LIST_WIDTH      132
@@ -102,7 +106,9 @@ static void LineCame(int from, int only_you, const char *text, size_t size)
     Write(text, size);
     EndLine();
 #ifdef CSEND_PART
+    PartDid(PART_NETWORK);
     part_line(from, only_you, text, size);
+    PartDid(PART_ITSELF);
 #endif
 }
 
@@ -368,8 +374,17 @@ static void FocusField(void)
     TextFieldActivate(&sField, true);
 }
 
+static void KeySeen(void)
+{
+#ifdef CSEND_PART
+    PartKeyDrawn();
+#endif
+}
+
 void ChatWindowKey(char key)
 {
+    Boolean ahead;
+
     FocusField();
     if (key == '\r' || key == 3) {      /* Return, Enter */
         Send();
@@ -377,8 +392,13 @@ void ChatWindowKey(char key)
     }
     if ((unsigned char)key < 0x20 && key != 8 && (key < 0x1C || key > 0x1F))
         return;
+    ahead = TextFieldDrawAhead(&sField, key);
+    if (ahead)
+        KeySeen();
     if (!TextFieldKey(&sField, key))
         Beep();
+    if (!ahead)
+        KeySeen();
     SetLabel();
 }
 
@@ -469,25 +489,29 @@ void ChatWindowGoOnline(void)
     ScrollTextShow(&sTalk);
 }
 
-/* A line takes a Mac SE about 120 ms in all. In three pieces, with a look for
-   keys between them, a letter typed meanwhile does not wait for the whole. */
+/* A line takes a Mac SE about 150 ms in all. It is done in small pieces, and the
+   main loop looks for keys between them: a waiting letter goes first. But the
+   network may not wait for long, however much there is to draw. */
 ChatWindowPace ChatWindowWork(void)
 {
-    static Boolean more = false;
+    static unsigned long polled = 0;
 
-    if (!more) {
-        chat_poll(TickCount() * 50 / 3);
+    if (ScrollTextBusy(&sTalk) && TickCount() - polled < POLL_TICKS) {
+        ScrollTextStep(&sTalk);
+        SetLabel();
+        PART_DID(PART_DRAWING);
+    } else {
+        polled = TickCount();
+        chat_poll(polled * 50 / 3);
+        PART_DID(PART_NETWORK);
 #ifdef CSEND_PART
         part_looked(TickCount() * 50 / 3);
 #endif
         if (sPeopleChanged)
             ShowPeople();
-        more = sTalk.pendingSize > 0;
-    } else {
-        more = ScrollTextStep(&sTalk);
-        SetLabel();
+        PART_DID(PART_DRAWING);
     }
-    if (more)
+    if (ScrollTextBusy(&sTalk))
         return kBusy;
     return chat_waiting() || TickCount() - sTalked < TALK_TICKS ? kTalking : kQuiet;
 }

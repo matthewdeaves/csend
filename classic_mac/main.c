@@ -18,6 +18,9 @@
 #include "clog.h"
 #ifdef CSEND_PART       /* it plays by itself: tests/part/part.h */
 #include "part_mac.h"
+#define PART_DID(what) PartDid(what)
+#else
+#define PART_DID(what) ((void)0)
 #endif
 
 enum { mApple = 128, mFile, mEdit };
@@ -189,10 +192,10 @@ static void DoEvent(const EventRecord *event)
         break;
     case keyDown:
     case autoKey:
-        DoKey(event);
 #ifdef CSEND_PART
-        PartKeyDrawn(event);
+        PartKeyCame(event);
 #endif
+        DoKey(event);
         break;
     case updateEvt:
         BeginUpdate(window);
@@ -235,10 +238,14 @@ int main(void)
     ChatWindowGoOnline();
 
     while (!sQuit) {
-        if (WaitNextEvent(everyEvent, &event, sSleep[pace], NULL))
+        Boolean some = WaitNextEvent(everyEvent, &event, sSleep[pace], NULL);
+
+        PART_DID(PART_SYSTEM);
+        if (some)
             DoEvent(&event);
         else if (sInFront)
             ChatWindowIdle();
+        PART_DID(PART_EVENTS);
         pace = ChatWindowWork();
 #ifdef CSEND_PART
         if (!sQuit && (!ChatWindowIsOnline() || !PartTurn())) {

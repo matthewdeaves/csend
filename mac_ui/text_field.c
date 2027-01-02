@@ -92,6 +92,76 @@ Boolean TextFieldHasSelection(const TextField *f)
     return Selected(f) > 0;
 }
 
+/* The letter does not fit into its row any more: its word goes to the next one.
+   `left` is where the letter would be. */
+static void DrawWordBelow(TextField *f, char key, short left, Rect caret)
+{
+    TEPtr te = *f->text;
+    short row = te->lineStarts[te->nLines - 1], end = te->teLength, word = end;
+    short height = te->lineHeight, size;
+    char  text[256];
+
+    if (end - row >= (short)sizeof(text))
+        return;
+    BlockMoveData(*te->hText + row, text, end - row);
+    while (word > row && text[word - 1 - row] != ' ')
+        word--;
+    if (word == row)
+        word = end;                     /* one long word: only the letter goes */
+    size = end - word;
+    if (caret.bottom + height > te->viewRect.bottom) {
+        TEScroll(0, -height, f->text);
+        OffsetRect(&caret, 0, -height);
+    }
+    caret.right = caret.left;
+    caret.left -= TextWidth(text, word - row, size);
+    EraseRect(&caret);
+    MoveTo(left - TextWidth(text, 0, end - row), caret.top + height + (*f->text)->fontAscent);
+    text[end - row] = key;
+    DrawText(text, word - row, size + 1);
+}
+
+Boolean TextFieldDrawAhead(TextField *f, char key)
+{
+    TEPtr     te = *f->text;
+    short     end = te->teLength, left = te->selRect.right, width;
+    Rect      caret = te->selRect;        /* a line, before the next letter */
+    char      last = end ? (*te->hText)[end - 1] : ' ';
+    Rect      view = te->viewRect;
+    GrafPtr   old;
+    RgnHandle clip;
+
+    if (!te->active || te->selStart != end || te->selEnd != end || last == '\r' ||
+        (end > 0 ? te->lineStarts[te->nLines - 1] == end : key == BACKSPACE) ||
+        caret.bottom > te->viewRect.bottom || caret.top < te->viewRect.top)
+        return false;
+    if (key != BACKSPACE && ((unsigned char)key < 0x20 || TextFieldRoom(f) < 1))
+        return false;
+    old = Use(f);
+    clip = NewRgn();
+    if (clip) {                         /* some letters reach a dot to the left */
+        GetClip(clip);
+        ClipRect(&view);
+    }
+    width = CharWidth(key == BACKSPACE ? last : key);
+    te = *f->text;
+    if (key == BACKSPACE) {
+        caret.right = caret.left;
+        caret.left = left - width;
+        EraseRect(&caret);
+    } else if (left + width < te->destRect.right) {
+        MoveTo(left, caret.top + te->fontAscent);
+        DrawText(&key, 0, 1);
+    } else if (key != ' ')
+        DrawWordBelow(f, key, left, caret);
+    if (clip) {
+        SetClip(clip);
+        DisposeRgn(clip);
+    }
+    SetPort(old);
+    return true;
+}
+
 Boolean TextFieldKey(TextField *f, char key)
 {
     GrafPtr old;

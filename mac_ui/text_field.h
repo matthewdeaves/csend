@@ -32,6 +32,11 @@ void    TextFieldDispose(TextField *f);
 
 /* False: it does not fit, and nothing was changed. */
 Boolean TextFieldKey(TextField *f, char key);
+
+/* TextEdit takes a Mac SE 40 ms and more for a letter. At the end of the text it
+   can be seen at once: call this first, then TextFieldKey, which draws the same.
+   False: nothing was drawn. */
+Boolean TextFieldDrawAhead(TextField *f, char key);
 Boolean TextFieldDo(TextField *f, FieldCommand command);
 
 /* Copies all of it, at most TEXT_FIELD_MOST characters, without an ending

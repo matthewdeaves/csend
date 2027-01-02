@@ -11,7 +11,9 @@
 void    PartBegin(void);
 void    PartReport(const char *line);
 Boolean PartTurn(void);                     /* false: quit */
-void    PartKeyDrawn(const EventRecord *event);
+void    PartKeyCame(const EventRecord *event);
+void    PartKeyDrawn(void);
+void    PartDid(PartPiece what);            /* this piece of work is done */
 void    PartEnd(void);
 
 #endif

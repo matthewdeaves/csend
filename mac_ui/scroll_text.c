@@ -10,6 +10,7 @@
 #define MARGIN     4
 #define MOST_ROWS(rowHeight) (32000 / (rowHeight))
 #define KEEP(most) ((most) - (most) / 4)    /* so that lines go seldom */
+#define CHUNK      160          /* characters put into the text in one piece */
 
 /* ------------------------------------------------------------- the port */
 
@@ -167,88 +168,143 @@ static Boolean DropOldest(ScrollText *st, long least)
     return top > 0;
 }
 
-/* First piece of showing lines: put them into the text. Rows that TextEdit has
-   to move up are left for the second piece. */
+/* Rows of the text that have to be drawn, in view or not. */
+static void MarkRows(ScrollText *st, short from, short to)
+{
+    if (from >= to)
+        return;
+    if (st->drawFrom >= st->drawTo) {
+        st->drawFrom = from;
+        st->drawTo = to;
+        return;
+    }
+    if (from < st->drawFrom) st->drawFrom = from;
+    if (to > st->drawTo) st->drawTo = to;
+}
+
+/* A piece of what is pending: whole lines up to CHUNK, or a part of a long one. */
+static long NextChunk(const ScrollText *st)
+{
+    long i, size = st->pendingSize < CHUNK ? st->pendingSize : CHUNK;
+
+    if (size < st->pendingSize)
+        for (i = size; i > 0; i--)
+            if (st->pending[i - 1] == '\r')
+                return i;
+    return size;
+}
+
+/* Puts a piece of the pending lines into the text. Nothing is drawn here. */
 static void Insert(ScrollText *st)
 {
     Saved   saved;
-    short   from = (*st->text)->selStart, to = (*st->text)->selEnd;
-    long    size = st->pendingSize, least, length;
-    Boolean following = st->catchingUp || Top(st) >= LastTop(st), redraw = false;
-    short   rows;
-    Boolean plain;
-    Rect    nothing = { 0, 0, 0, 0 };
-
-    st->pendingSize = 0;
-    rows = RowsFor(st, st->pending, size);
-    least = Excess(st, size, rows);
+    short   from = (*st->text)->selStart, to = (*st->text)->selEnd, rows;
+    long    size = NextChunk(st), least = Excess(st, size, RowsFor(st, st->pending, size));
+    Boolean following = st->catchingUp || Top(st) >= LastTop(st);
 
     Begin(st, &saved, true);
     if (least > 0) {
-        length = (*st->text)->teLength;
-        redraw = !DropOldest(st, least) || following;
+        long length = (*st->text)->teLength;
+
+        rows = (*st->text)->nLines;
+        if (!DropOldest(st, least))
+            MarkRows(st, 0, 32767);     /* what was seen has gone */
+        else {
+            rows -= (*st->text)->nLines;
+            st->drawFrom = st->drawFrom > rows ? st->drawFrom - rows : 0;
+            st->drawTo = st->drawTo > rows ? st->drawTo - rows : 0;
+        }
         length -= (*st->text)->teLength;
         from = from > length ? from - (short)length : 0;
         to = to > length ? to - (short)length : 0;
     }
-    /* In a view that is not full yet TextEdit draws the new rows by itself.
-       With a selection it would also draw that anew, so then we do it. */
-    plain = !(*st->text)->active;
-    if (following && !plain && (*st->text)->nLines < RowsInView(st))
-        redraw = true;
+    rows = (*st->text)->nLines;
+    if (rows > 0 && (*(CharsHandle)TEGetText(st->text))[(*st->text)->teLength - 1] != '\r')
+        rows--;                         /* the last row goes on */
     TESetSelect(32767, 32767, st->text);
-    if (plain && !redraw)
-        SetClip(saved.clip);
     TEInsert(st->pending, size, st->text);
-    ClipRect(&nothing);
     TESetSelect(from, to, st->text);
-    if (following && LastTop(st) - Top(st) >= RowsInView(st))
-        redraw = true;                  /* nothing that is seen stays */
-    if (following && redraw)
-        SetTop(st, LastTop(st));
     End(&saved);
 
+    st->pendingSize -= size;
+    BlockMoveData(st->pending + size, st->pending, st->pendingSize);
+    if (following)
+        MarkRows(st, rows, (*st->text)->nLines);
+    st->catchingUp = following && Top(st) < LastTop(st);
     st->unread = !following;
-    st->catchingUp = following && !redraw && Top(st) < LastTop(st);
-    Begin(st, &saved, false);
-    if (redraw)
-        DrawRows(st);
-    if (!st->catchingUp)
+    if (!following)
         SetBar(st);
+}
+
+/* Moves the picture up to the last rows. The new ones are still blank. */
+static void CatchUp(ScrollText *st)
+{
+    Saved saved;
+    Rect  view = (*st->text)->viewRect;
+    short in = RowsInView(st), old = Top(st), top = LastTop(st);
+
+    st->catchingUp = false;
+    st->unread = false;
+    Begin(st, &saved, false);
+    if (top - old < in) {
+        RgnHandle blank = NewRgn();
+
+        ScrollRect(&view, 0, (old - top) * (*st->text)->lineHeight, blank);
+        DisposeRgn(blank);
+        MarkRows(st, old + in, top + in);
+    } else
+        MarkRows(st, top, top + in);
+    SetTop(st, top);
+    SetBar(st);
     End(&saved);
 }
 
-Boolean ScrollTextStep(ScrollText *st)
+/* Draws one of the marked rows, if one of them is in view. */
+static void DrawNext(ScrollText *st)
 {
     Saved saved;
+    Rect  row = (*st->text)->viewRect;
+    short height = (*st->text)->lineHeight, top = Top(st), end = top + RowsInView(st);
 
-    if (st->catchingUp) {
-        st->catchingUp = false;
-        Begin(st, &saved, false);
-        ScrollTo(st, LastTop(st));
-        SetBar(st);
-        End(&saved);
-    } else if (st->pendingSize)
+    if (st->drawFrom < top) st->drawFrom = top;
+    if (st->drawTo > end) st->drawTo = end;
+    if (st->drawFrom >= st->drawTo)
+        return;
+    row.top += (st->drawFrom - top) * height;
+    row.bottom = row.top + height;
+    Begin(st, &saved, true);
+    ClipRect(&row);
+    EraseRect(&row);
+    if (st->drawFrom < (*st->text)->nLines)
+        TEUpdate(&row, st->text);
+    End(&saved);
+    st->drawFrom++;
+}
+
+Boolean ScrollTextBusy(const ScrollText *st)
+{
+    return st->pendingSize > 0 || st->catchingUp || st->drawFrom < st->drawTo;
+}
+
+void ScrollTextStep(ScrollText *st)
+{
+    if (st->pendingSize)
         Insert(st);
-    return st->catchingUp;
+    else if (st->catchingUp)
+        CatchUp(st);
+    else
+        DrawNext(st);
 }
 
 void ScrollTextShow(ScrollText *st)
 {
-    do
+    while (ScrollTextBusy(st))
         ScrollTextStep(st);
-    while (st->catchingUp || st->pendingSize);
 }
 
 void ScrollTextToEnd(ScrollText *st)
 {
-    Saved saved;
-
-    ScrollTextShow(st);
-    Begin(st, &saved, false);
-    ScrollTo(st, LastTop(st));
-    SetBar(st);
-    End(&saved);
+    st->catchingUp = true;
 }
 
 void ScrollTextAdd(ScrollText *st, const char *text, long size)

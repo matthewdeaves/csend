@@ -11,7 +11,7 @@
 #define GRACE_MS    20000UL     /* to hear of everybody once another has begun */
 #define WHOLE_MS    1200000UL    /* whatever happens, quit after this */
 #define ASK_LINES   20          /* to each, one after the other */
-#define MANY        700         /* figures kept for one measurement */
+#define MANY        1000        /* figures kept for one measurement */
 
 enum { MEET, FIRST_ASKS };      /* one stage for each player who asks; then: */
 enum { QUIET, BURST, TALK, SIGNS, FULL, LEAVE, LATER_STAGES };
@@ -23,8 +23,10 @@ typedef struct {
     unsigned long talk_gap, ask_gap;            /* ms from one line to the next */
 } Measure;
 
-static const Measure kFull   = { 40, 60, 300, 1000, 100 };
+static const Measure kFull   = { 40, 200, 300, 1000, 100 };
 static const Measure kGentle = { 10, 15, 0, 8000, 500 };
+
+#define PIECES 64        /* of the past, to say where a long time went */
 
 typedef struct {
     unsigned short ms[MANY];
@@ -48,7 +50,10 @@ static struct {
     const Measure  *m;
     Times           asks, keys, keys_late;
     int             unanswered, keys_on, line_came;
-    unsigned long   looked_at, longest_look;
+    unsigned long   looked_at, longest_look, longest_key;
+    char            look_went[300], key_went[300];       /* what filled these times */
+    struct { PartPiece what; unsigned long end; } piece[PIECES];
+    unsigned long   pieces;
     unsigned char   sent_signs[256];
 } g;
 
@@ -171,8 +176,11 @@ static void end_stage(void)
     if (g.stage > MEET) {
         sprintf(line, "longest time between two looks at the network: %lu ms", g.longest_look);
         report(line);
+        if (g.look_went[0])
+            report(g.look_went);
     }
     g.longest_look = 0;
+    g.look_went[0] = '\0';
     g.stage++;
     g.waiting = 1;
     g.since = g.now;
@@ -344,6 +352,8 @@ static void talk(void)
     g.keys_on = 0;
     if (g.keys.count) {
         report_times("from a key to its letter on the screen", &g.keys);
+        if (g.key_went[0])
+            report(g.key_went);
         report_times("the same, when a line came just then", &g.keys_late);
     }
     report_counts(FIELD(talk), g.m->talk, "lines in order");
@@ -453,9 +463,50 @@ void part_start(const PartHost *host, int others, int gentle, unsigned long id)
     g.id = id ? id : 1;
 }
 
-void part_key(unsigned long ms)
+void part_did(PartPiece what, unsigned long now)
 {
+    g.piece[g.pieces % PIECES].what = what;
+    g.piece[g.pieces++ % PIECES].end = now;
+}
+
+/* What the time from `from` to `to` was spent on. */
+static void where_it_went(char *line, unsigned long from, unsigned long to)
+{
+    static const char *const name[PART_PIECES] = { "the system and other programs",
+        "keys and windows", "the network", "putting lines into the window", "sending",
+        "the report on the disk", "the test itself" };
+    unsigned long ms[PART_PIECES] = { 0 }, end, begun;
+    unsigned long i = g.pieces;
+    int           k;
+
+    while (i > 0 && g.pieces - i + 1 < PIECES && to > from) {
+        i--;
+        end = g.piece[i % PIECES].end < to ? g.piece[i % PIECES].end : to;
+        begun = i > 0 ? g.piece[(i - 1) % PIECES].end : from;
+        if (begun < from)
+            begun = from;
+        if (end > begun)
+            ms[g.piece[i % PIECES].what] += end - begun;
+        if (begun <= from)
+            break;
+    }
+    strcpy(line, "  that time went to:");
+    for (k = 0; k < PART_PIECES; k++)
+        if (ms[k])
+            sprintf(line + strlen(line), " %s %lu ms,", name[k], ms[k]);
+    line[strlen(line) - 1] = '\0';
+}
+
+void part_key(unsigned long came, unsigned long now)
+{
+    unsigned long ms = now - came;
+
     if (g.keys_on) {
+        if (ms > g.longest_key && g.pieces) {
+            g.longest_key = ms;
+            part_did(PART_EVENTS, now);
+            where_it_went(g.key_went, came, now);
+        }
         keep(&g.keys, ms);
         if (g.line_came)
             keep(&g.keys_late, ms);
@@ -465,8 +516,11 @@ void part_key(unsigned long ms)
 
 void part_looked(unsigned long now)
 {
-    if (g.looked_at && now - g.looked_at > g.longest_look)
+    if (g.looked_at && now - g.looked_at > g.longest_look) {
         g.longest_look = now - g.looked_at;
+        if (g.pieces)
+            where_it_went(g.look_went, g.looked_at, now);
+    }
     g.looked_at = now;
 }
 

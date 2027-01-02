@@ -42,8 +42,11 @@ void PartReport(const char *line)
     BlockMoveData(line, sReport + sSize, size);
     sSize += size;
     sReport[sSize++] = '\r';
-    if (line[0] == '-')
+    if (line[0] == '-') {
+        PartDid(PART_ITSELF);
         WriteReport();
+        PartDid(PART_REPORT);
+    }
 }
 
 /* ---------------------------------------------------- letters by themselves */
@@ -79,9 +82,21 @@ static void Type(int on)
     }
 }
 
-void PartKeyDrawn(const EventRecord *event)
+static unsigned long sKeyCame;
+
+void PartKeyCame(const EventRecord *event)
 {
-    part_key((TickCount() - event->when) * 50 / 3);
+    sKeyCame = event->when;
+}
+
+void PartKeyDrawn(void)
+{
+    part_key(sKeyCame * 50 / 3, TickCount() * 50 / 3);
+}
+
+void PartDid(PartPiece what)
+{
+    part_did(what, TickCount() * 50 / 3);
 }
 
 /* ------------------------------------------------------------- the host */
@@ -89,8 +104,13 @@ void PartKeyDrawn(const EventRecord *event)
 static ChatResult Say(int to, const char *text, size_t len)
 {
     static unsigned char mac[CHAT_TEXT_MAX];
+    short                size = (short)text_to_mac(text, len, mac, sizeof(mac));
+    ChatResult           result;
 
-    return ChatWindowSay((short)to, (const char *)mac, (short)text_to_mac(text, len, mac, sizeof(mac)));
+    PartDid(PART_ITSELF);
+    result = ChatWindowSay((short)to, (const char *)mac, size);
+    PartDid(PART_SENDING);
+    return result;
 }
 
 static long FreeMemory(void)
@@ -124,7 +144,10 @@ void PartBegin(void)
 
 Boolean PartTurn(void)
 {
-    return part_turn(TickCount() * 50 / 3) != 0;
+    Boolean more = part_turn(TickCount() * 50 / 3) != 0;
+
+    PartDid(PART_ITSELF);
+    return more;
 }
 
 void PartEnd(void)
