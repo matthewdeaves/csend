@@ -10,9 +10,11 @@
 #define APP_ID      "csend 1"
 
 /* Messages. Numbers go highest byte first.
-   LINE: run (4), number (4), who it is for (1), the text in UTF-8
-   GOT:  run (4), number (4): every line up to this one has been shown */
-#define MSG_LINE    1
+   LINES: one or more times: size of what follows (2), run (4), number (4), who
+          it is for (1), the text in UTF-8. Together, as a message of its own
+          for each of many lines costs an old Mac as much as the lines.
+   GOT:   run (4), number (4): every line up to this one has been shown */
+#define MSG_LINES   1
 #define MSG_GOT     2
 #define HEAD_SIZE   9
 #define GOT_SIZE    8
@@ -38,6 +40,7 @@ typedef struct {
     ChatPresence  presence;
     ChatPresence  told;         /* what the writer has been told */
     int           owes_got;     /* a GOT is to be sent */
+    int           ahead;        /* so many lines may be on their way to him */
     char          name[32];
 } Person;
 
@@ -66,6 +69,10 @@ static struct {
 /* unsigned long, so that every Kept lies where the processor wants it */
 static unsigned long g_store[STORE_BYTES / sizeof(unsigned long)];
 static unsigned long g_stored;  /* bytes */
+
+/* Only so many before his first answer: when several people paste at the same
+   time, an old Mac has to read what all of them sent in one go. */
+#define AHEAD_FIRST 4
 
 #define STORE       ((char *)g_store)
 #define BIT(i)      (1UL << (i))
@@ -234,7 +241,7 @@ static Person *person_at(unsigned long ip)
 }
 
 /* Nothing that went on the old link counts as sent on a new one. */
-static void forget_sent(const Person *p)
+static void forget_sent(Person *p)
 {
     unsigned long at;
     Kept         *kept;
@@ -242,6 +249,7 @@ static void forget_sent(const Person *p)
     EACH_KEPT(at, kept)
         kept->sent &= ~BIT(index_of(p));
     g.unsent = 1;
+    p->ahead = AHEAD_FIRST;
 }
 
 /* ------------------------------------------------- what PeerTalk tells */
@@ -296,20 +304,11 @@ static void on_lost(PT_Peer *peer, void *user_data)
     }
 }
 
-static void on_line(PT_Peer *peer, unsigned char type, const void *data, size_t len,
-                    void *user_data)
+static void one_line(Person *p, const unsigned char *bytes, size_t len)
 {
-    static char          text[PT_MAX_MESSAGE_SIZE];
-    const unsigned char *bytes = (const unsigned char *)data;
-    Person              *p = person_of(peer);
-    unsigned long        run, number;
+    static char   text[PT_MAX_MESSAGE_SIZE];
+    unsigned long run = get4(bytes), number = get4(bytes + 4);
 
-    (void)type;
-    (void)user_data;
-    if (!p || len < HEAD_SIZE)
-        return;
-    run = get4(bytes);
-    number = get4(bytes + 4);
     if (run != p->run) {
         p->run = run;
         p->heard = 0;
@@ -324,11 +323,30 @@ static void on_line(PT_Peer *peer, unsigned char type, const void *data, size_t 
     g.screen.line(index_of(p) + 1, bytes[8] == FOR_YOU, text, len);
 }
 
+static void on_lines(PT_Peer *peer, unsigned char type, const void *data, size_t len,
+                     void *user_data)
+{
+    const unsigned char *bytes = (const unsigned char *)data;
+    Person              *p = person_of(peer);
+
+    (void)type;
+    (void)user_data;
+    while (p && len >= 2) {
+        size_t size = (size_t)bytes[0] << 8 | bytes[1];
+
+        if (size < HEAD_SIZE || size > len - 2)
+            return;
+        one_line(p, bytes + 2, size);
+        bytes += 2 + size;
+        len -= 2 + size;
+    }
+}
+
 static void on_got(PT_Peer *peer, unsigned char type, const void *data, size_t len,
                    void *user_data)
 {
     const unsigned char *bytes = (const unsigned char *)data;
-    const Person        *p = person_of(peer);
+    Person              *p = person_of(peer);
     unsigned long        at, number;
     Kept                *kept;
 
@@ -337,11 +355,12 @@ static void on_got(PT_Peer *peer, unsigned char type, const void *data, size_t l
     if (!p || len < GOT_SIZE || get4(bytes) != g.run)
         return;
     number = get4(bytes + 4);
-    EACH_KEPT(at, kept) {
-        if (kept->number > number)
-            break;
-        kept->want &= ~BIT(index_of(p));
-    }
+    p->ahead = AHEAD_FIRST;
+    EACH_KEPT(at, kept)
+        if (kept->number <= number)
+            kept->want &= ~BIT(index_of(p));
+        else if (kept->want & BIT(index_of(p)))
+            p->ahead = CHAT_AHEAD;          /* many are waiting, and he keeps up */
     g.confirmed = 1;
 }
 
@@ -357,57 +376,82 @@ static void on_error(PT_Peer *peer, PT_Status error, const char *description, vo
 /* ------------------------------------------------------------- sending */
 
 /* Offer each person what he has not been sent, in order. One whose queue is
-   full holds up nobody else, which is why this is not PT_Broadcast: that one
-   gives a line to nobody as long as one queue has no room for it. */
+   full holds up nobody else. */
 static void send_kept(void)
 {
-    int i;
+    static unsigned char message[PT_MAX_MESSAGE_SIZE];
+    int                  i;
 
     g.unsent = 0;
     for (i = 0; i < CHAT_PEOPLE; i++) {
         Person       *p = &g.person[i];
-        unsigned long at;
+        unsigned long at, last = 0;
         Kept         *kept;
+        size_t        size = 0;
         int           ahead = 0;
 
         if (p->presence != CHAT_HERE)
             continue;
         EACH_KEPT(at, kept) {
-            PT_Status status;
-
             if (!(kept->want & BIT(i)))
                 continue;
-            if (ahead++ == CHAT_AHEAD) {
+            if (ahead++ == p->ahead || size + 2 + kept->size > sizeof(message)) {
                 g.unsent = 1;       /* the rest when he has confirmed some */
                 break;
             }
             if (kept->sent & BIT(i))
                 continue;
-            status = PT_Send(g.ctx, p->peer, MSG_LINE, message_of(kept), (size_t)kept->size);
-            if (status != PT_OK) {
-                g.unsent = 1;       /* his queue is full, or the link just went */
-                break;
-            }
-            kept->sent |= BIT(i);
+            message[size] = (unsigned char)(kept->size >> 8);
+            message[size + 1] = (unsigned char)kept->size;
+            memcpy(message + size + 2, message_of(kept), (size_t)kept->size);
+            size += 2 + (size_t)kept->size;
+            last = kept->number;
         }
+        if (!size)
+            continue;
+        if (PT_Send(g.ctx, p->peer, MSG_LINES, message, size) != PT_OK) {
+            g.unsent = 1;           /* his queue is full, or the link just went */
+            continue;
+        }
+        EACH_KEPT(at, kept)
+            if (kept->number <= last && (kept->want & BIT(i)))
+                kept->sent |= BIT(i);
     }
 }
 
-static void send_got(void)
+static int owes_got(void)
 {
-    unsigned char message[GOT_SIZE];
-    int           i;
+    int i;
 
-    for (i = 0; i < CHAT_PEOPLE; i++) {
+    for (i = 0; i < CHAT_PEOPLE; i++)
+        if (g.person[i].owes_got && g.person[i].presence == CHAT_HERE)
+            return 1;
+    return 0;
+}
+
+/* To one person in a turn: it takes a Mac SE 18 ms for each, and a typed letter
+   would have to wait for all. 0: nobody, or his queue is full. */
+static int send_got(void)
+{
+    static int    last;
+    unsigned char message[GOT_SIZE];
+    int           k;
+
+    for (k = 1; k <= CHAT_PEOPLE; k++) {
+        int     i = (last + k) % CHAT_PEOPLE;
         Person *p = &g.person[i];
 
         if (!p->owes_got || p->presence != CHAT_HERE)
             continue;
         put4(message, p->run);
         put4(message + 4, p->heard);
-        if (PT_Send(g.ctx, p->peer, MSG_GOT, message, GOT_SIZE) == PT_OK)
-            p->owes_got = 0;
+        last = i;
+        if (PT_Send(g.ctx, p->peer, MSG_GOT, message, GOT_SIZE) != PT_OK)
+            return 0;
+        p->owes_got = 0;
+        return 1;
     }
+    return 0;
 }
 
 ChatResult chat_say(int to, const char *text, size_t len)
@@ -635,12 +679,12 @@ PT_Status chat_start(const char *name, unsigned long run, const ChatScreen *scre
         g.ctx = NULL;
         return status;
     }
-    PT_RegisterMessage(g.ctx, MSG_LINE, PT_RELIABLE);
+    PT_RegisterMessage(g.ctx, MSG_LINES, PT_RELIABLE);
     PT_RegisterMessage(g.ctx, MSG_GOT, PT_RELIABLE);
     PT_OnConnected(g.ctx, on_connected, NULL);
     PT_OnDisconnected(g.ctx, on_disconnected, NULL);
     PT_OnPeerLost(g.ctx, on_lost, NULL);
-    PT_OnMessage(g.ctx, MSG_LINE, on_line, NULL);
+    PT_OnMessage(g.ctx, MSG_LINES, on_lines, NULL);
     PT_OnMessage(g.ctx, MSG_GOT, on_got, NULL);
     PT_OnError(g.ctx, on_error, NULL);
 
@@ -658,12 +702,19 @@ PT_Status chat_start(const char *name, unsigned long run, const ChatScreen *scre
     return PT_OK;
 }
 
-void chat_poll(unsigned long now)
+#ifndef CSEND_CLASSIC
+int chat_wait(int input, int ms)
+{
+    return PT_Wait(g.ctx, input, ms);
+}
+#endif
+
+int chat_poll(unsigned long now)
 {
     if (!g.ctx)
-        return;
-    send_got();                 /* what came in the turn before: reading and sending in one
-                                   turn would keep a typed letter waiting on a Mac SE */
+        return 0;
+    if (send_got())
+        return 1;
     PT_Poll(g.ctx);
     if (g.unsent)
         send_kept();
@@ -676,6 +727,7 @@ void chat_poll(unsigned long now)
     }
     tell_if_alone(now);
     tell_if_listening();
+    return owes_got();
 }
 
 void chat_stop(void)
@@ -685,7 +737,8 @@ void chat_stop(void)
 
     if (!g.ctx)
         return;
-    send_got();
+    for (i = 0; i < CHAT_PEOPLE; i++)
+        send_got();
     for (i = 0; i < CHAT_PEOPLE; i++)
         if (waiting_for(i, &first) > 0) {
             char sentence[320] = "";
@@ -693,6 +746,12 @@ void chat_stop(void)
             give_up(i, sentence);
             g.screen.notice(sentence + 1);
         }
+    while (PT_Leave(g.ctx)) {           /* what was sent last still goes out */
+#ifndef CSEND_CLASSIC
+        PT_Wait(g.ctx, -1, 100);
+#endif
+        PT_Poll(g.ctx);
+    }
     PT_Shutdown(g.ctx);
     g.ctx = NULL;
 }

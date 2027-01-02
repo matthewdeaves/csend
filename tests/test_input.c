@@ -5,6 +5,7 @@
  */
 #define _XOPEN_SOURCE 700
 #include <fcntl.h>
+#include <poll.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -50,6 +51,15 @@ static int type_key(char *keys)
     return (int)strlen(k);
 }
 
+/* Waits for keys, as the program does in PT_Wait. */
+static void typed(int ms)
+{
+    struct pollfd keys = { 0, POLLIN, 0 };
+
+    if (poll(&keys, 1, ms) > 0)
+        input_read();
+}
+
 int main(void)
 {
     int far = posix_openpt(O_RDWR | O_NOCTTY), near, line, lines = 3000;
@@ -71,13 +81,13 @@ int main(void)
             char k[16];
             int n = type_key(k), part = n > 1 && any(3) == 0 ? 1 : n;  /* in two pieces */
             CHECK(write(far, k, (size_t)part) == part);
-            if (part < n) { input_wait(5, 1); CHECK(write(far, k + part, (size_t)(n - part)) == n - part); }
-            if (any(8) == 0) { input_wait(5, 1); input_hide(); printf("somebody: a line\n"); input_show(); }
+            if (part < n) { typed(5); CHECK(write(far, k + part, (size_t)(n - part)) == n - part); }
+            if (any(8) == 0) { typed(5); input_hide(); printf("somebody: a line\n"); input_show(); }
             while (read(far, none, sizeof(none)) > 0) { }
         }
         CHECK(write(far, "\r", 1) == 1);
         for (i = 0; i < 200 && !got; i++) {
-            input_wait(20, 1);
+            typed(20);
             while (read(far, none, sizeof(none)) > 0) { }
             got = input_line(&len);
         }
@@ -87,7 +97,7 @@ int main(void)
     }
     CHECK(!input_ended());
     CHECK(write(far, "\004", 1) == 1);
-    input_wait(50, 1);
+    typed(50);
     CHECK(input_ended());
     input_stop();
     fprintf(stderr, "typing: %d random lines\n", lines);

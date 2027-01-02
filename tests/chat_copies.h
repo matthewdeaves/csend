@@ -7,7 +7,7 @@
 
 typedef struct {
     PT_Status    (*start)(const char *, unsigned long, const ChatScreen *);
-    void         (*poll)(unsigned long);
+    int          (*poll)(unsigned long);
     ChatResult   (*say)(int, const char *, size_t);
     int          (*waiting)(void);
     int          (*has_room)(void);

@@ -11,9 +11,10 @@
 void  input_start(void);        /* input_stop puts the terminal back */
 void  input_stop(void);
 
-/* Wait up to `ms` for something to be typed, and take it in. With `reading` 0
-   only wait: what is typed meanwhile is left where it is. */
-void  input_wait(int ms, int reading);
+/* The descriptor to wait for, or -1. With `reading` 0 always -1: what is typed
+   meanwhile is left where it is. */
+int   input_wanted(int reading);
+void  input_read(void);         /* take in what was typed */
 
 /* The next whole line, without its end, or NULL. For the caller to free. */
 char *input_line(size_t *len);

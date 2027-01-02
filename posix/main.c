@@ -13,26 +13,20 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-#ifdef __APPLE__
-#include <mach/mach_time.h>
-#endif
 
 #include "chat.h"
+#include "clock.h"
 #include "clog.h"
 #include "command.h"
 #include "input.h"
 #include "screen.h"
 #include "text.h"
 
-/* PeerTalk has to be asked whether something came. Often while people talk;
-   seldom when nobody has for a while, to leave the machine alone. */
-#define TALKING_MS   10
-#define QUIET_MS     50
-#define TALK_LASTS   10000UL
+#define BUSY_MS      10         /* a turn while something is still on its way out */
+#define REST_MS      1000       /* the longest a turn sleeps when nothing happens */
 #define LAST_LINE_MS 5000UL     /* to wait for the last lines at the end */
 
 static volatile sig_atomic_t g_stop;
-static unsigned long         g_talked;  /* when something was last said */
 static const Screen         *g_screen;
 
 static void on_signal(int number)
@@ -41,34 +35,14 @@ static void on_signal(int number)
     g_stop = 1;
 }
 
-static unsigned long now_ms(void)
-{
-#ifdef __APPLE__        /* clock_gettime came with Mac OS X 10.12 */
-    mach_timebase_info_data_t base;
-
-    mach_timebase_info(&base);
-    return (unsigned long)(unsigned long long)((double)mach_absolute_time() * base.numer /
-                                               base.denom / 1e6);
-#else
-    struct timespec t;
-
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (unsigned long)t.tv_sec * 1000UL + (unsigned long)t.tv_nsec / 1000000UL;
-#endif
-}
-
-static void line_came(int from, int only_you, const char *text, size_t len)
-{
-    g_talked = now_ms();
-    g_screen->chat.line(from, only_you, text, len);
-}
-
 static void one_turn(int reading)
 {
-    unsigned long now = now_ms();
+    int again = 2 * CHAT_PEOPLE;
 
-    input_wait(chat_waiting() || now - g_talked < TALK_LASTS ? TALKING_MS : QUIET_MS, reading);
-    chat_poll(now_ms());
+    if (chat_wait(input_wanted(reading), chat_waiting() ? BUSY_MS : REST_MS))
+        input_read();
+    while (chat_poll(clock_ms()) && again-- > 0)
+        ;
 }
 
 static void talk(void)
@@ -83,7 +57,6 @@ static void talk(void)
 
             if (!line)
                 break;
-            g_talked = now_ms();
             if (command_typed(line, len) == COMMAND_QUIT)
                 return;
         }
@@ -96,10 +69,10 @@ static void talk(void)
 /* What was said last has to arrive before we go. */
 static void wait_for_last_lines(void)
 {
-    unsigned long began = now_ms();
+    unsigned long began = clock_ms();
 
     g_stop = 0;
-    while (!g_stop && (command_going_on() || chat_waiting()) && now_ms() - began < LAST_LINE_MS) {
+    while (!g_stop && (command_going_on() || chat_waiting()) && clock_ms() - began < LAST_LINE_MS) {
         one_turn(0);
         command_go_on();
     }
@@ -123,7 +96,6 @@ int main(int argc, char **argv)
 {
     const char *given = NULL, *log = getenv("CSEND_LOG");
     char        name[32];
-    ChatScreen  chat;
     PT_Status   status;
     int         i;
 
@@ -147,13 +119,11 @@ int main(int argc, char **argv)
     signal(SIGHUP, on_signal);
     signal(SIGPIPE, SIG_IGN);
 
-    chat = g_screen->chat;
-    chat.line = line_came;
-    g_talked = now_ms();
     input_start();
     g_screen->hello(own_name(given, name, sizeof(name)));
     command_start(g_screen);
-    status = chat_start(name, (unsigned long)time(NULL) ^ ((unsigned long)getpid() << 16), &chat);
+    status = chat_start(name, (unsigned long)time(NULL) ^ ((unsigned long)getpid() << 16),
+                        &g_screen->chat);
     if (status != PT_OK) {
         input_stop();
         g_screen->failed(chat_why(status));

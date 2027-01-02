@@ -19,9 +19,9 @@
 /* The longest line, in bytes. Longer text is for the caller to divide. */
 #define CHAT_TEXT_MAX  3000
 
-/* So many lines go to one person before he has confirmed the first. An old Mac
-   reads all that has come in one go, 30 ms a line, and while it does it is
-   silent: seven people who paste forty lines each would have it cut off. */
+/* So many lines may be on their way to one person before he confirms the first. Few
+   enough that an old Mac is not silent for long while it reads them, many enough
+   that the sender does not wait most of the time. */
 #define CHAT_AHEAD     10
 
 /* Room for chat_name, its ending zero counted. */
@@ -69,8 +69,13 @@ typedef struct {
 PT_Status   chat_start(const char *name, unsigned long run, const ChatScreen *screen);
 const char *chat_why(PT_Status status);
 
-/* Call it all the time. `now` is any clock that counts milliseconds. */
-void        chat_poll(unsigned long now);
+/* Call it all the time. `now` is any clock that counts milliseconds. 1:
+   call again at once. What came is confirmed in turns of its own, as all in one
+   would keep a typed letter waiting on a Mac SE. */
+int         chat_poll(unsigned long now);
+/* Not on a classic Mac: sleeps until the network has something, `input` can be
+   read (then 1) or `ms` are over. chat_poll comes next in any case. */
+int         chat_wait(int input, int ms);
 
 /* Say something to CHAT_EVERYONE or to one person. */
 ChatResult  chat_say(int to, const char *text, size_t len);

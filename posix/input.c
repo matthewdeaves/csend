@@ -7,7 +7,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
-#include <sys/select.h>
 #include <termios.h>
 #include <unistd.h>
 #include <wchar.h>
@@ -258,21 +257,16 @@ void input_stop(void)
     g_terminal = 0;
 }
 
-void input_wait(int ms, int reading)
+int input_wanted(int reading)
 {
-    fd_set         typed;
-    struct timeval wait;
-    int            look = reading && !g_ended;
-    char           bytes[4096];
-    ssize_t        n;
+    return reading && !g_ended ? STDIN_FILENO : -1;
+}
 
-    /* not poll: that cannot wait for a terminal on old versions of Mac OS X */
-    FD_ZERO(&typed);
-    FD_SET(STDIN_FILENO, &typed);
-    wait.tv_sec = ms / 1000;
-    wait.tv_usec = ms % 1000 * 1000;
-    if (select(STDIN_FILENO + 1, look ? &typed : NULL, NULL, NULL, &wait) <= 0)
-        return;
+void input_read(void)
+{
+    char    bytes[4096];
+    ssize_t n;
+
     n = read(STDIN_FILENO, bytes, sizeof(bytes));
     if (n > 0)
         take(bytes, (size_t)n);

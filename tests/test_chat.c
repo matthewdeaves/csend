@@ -33,7 +33,7 @@ struct PT_Peer {
 };
 
 struct PT_Context {
-    int                   machine, running;
+    int                   machine, running, leaving;
     PT_PeerCallback       connected, lost;
     PT_DisconnectCallback disconnected;
     PT_MessageCallback    message[4];
@@ -55,9 +55,15 @@ PT_Status (PT_Init)(PT_Context **ctx, const char *name)
     memset(*ctx, 0, sizeof(**ctx));
     (*ctx)->machine = now_starting;
     (*ctx)->running = 1;
+    (*ctx)->leaving = 0;
     strncpy((*ctx)->name, name, 31);
     return PT_OK;
 }
+int PT_Leave(PT_Context *ctx)
+{
+    return ctx->leaving++ < 2;
+}
+
 void PT_Shutdown(PT_Context *ctx)
 {
     int i;
@@ -66,6 +72,7 @@ void PT_Shutdown(PT_Context *ctx)
     for (i = 0; i < MACHINES; i++) {
         struct PT_Peer *mine = &end[ctx->machine][i], *his = &end[i][ctx->machine];
         Message *keep = mine->queue;
+        CHECK(mine->state != UP || ctx->leaving > 2);   /* or the last words are lost */
         if (his->state == UP && wire[ctx->machine][i]) his->quit = 1;
         wire[ctx->machine][i] = wire[i][ctx->machine] = 0;
         memset(mine, 0, sizeof(*mine));
@@ -92,6 +99,7 @@ void  PT_SetPeerData(PT_Peer *p, void *d) { p->data = d; }
 void *PT_GetPeerData(const PT_Peer *p) { return p->data; }
 const char *PT_ErrorString(PT_Status s) { (void)s; return "an error"; }
 
+static int confirms;            /* sent by a copy in this turn */
 PT_Status PT_Send(PT_Context *c, PT_Peer *p, unsigned char type, const void *data, size_t len)
 {
     struct PT_Peer *his;
@@ -99,6 +107,8 @@ PT_Status PT_Send(PT_Context *c, PT_Peer *p, unsigned char type, const void *dat
     CHECK(p->owner == c->machine);
     if (p->state != UP) return PT_ERR_NOT_CONNECTED;
     CHECK(len <= PT_MAX_MESSAGE_SIZE);
+    if (type == 2) confirms++;
+    CHECK(confirms <= 1);               /* or a letter typed on an old Mac waits for all */
     his = &end[p->other][p->owner];
     if (!wire[p->owner][p->other]) return PT_OK;    /* goes nowhere, as in life */
     if (his->count == QUEUE || (his->count && his->taken + len > queue_limit)) return PT_ERR_QUEUE_FULL;
@@ -210,7 +220,7 @@ static void begin(int m, unsigned long run)
 
 static void poll_all(unsigned long now)
 {
-    for (acting = 0; acting < MACHINES; acting++) copy[acting]->poll(now);
+    for (acting = 0; acting < MACHINES; acting++) { confirms = 0; copy[acting]->poll(now); confirms = -9999; }
 }
 
 static void join(int a, int b, int whole)
@@ -278,7 +288,7 @@ static void one_evening(unsigned long seed)
     for (i = 0; i < steps && said_count < LINES - 1; i++) {
         int a = (int)any(MACHINES), b = (int)any(MACHINES);
         if (any(2)) speak(a);
-        if (any(3)) { acting = b; copy[b]->poll(0); }
+        if (any(3)) { acting = b; confirms = 0; copy[b]->poll(0); confirms = -9999; }
         if (a != b && any(trouble) == 0) join(a, b, 0);
         else if (a != b && any(4) == 0) join(a, b, 1);
         if (any(150) == 0) {
@@ -330,33 +340,39 @@ static void full_store(void)
     for (i = 0; i < MACHINES; i++) { acting = i; copy[i]->stop(); }
 }
 
-/* Many lines at once go a few at a time, as he confirms them, so that an old Mac
-   has never much to read in one go. */
+/* Many lines from two people go a few at a time, as they are confirmed, so that an
+   old Mac has never much to read in one go. */
 static void a_few_at_a_time(void)
 {
     char text[32];
-    int i, n, got = 0;
+    int i, n, got = 0, most = 0;
 
     begin_evening(3);
     queue_limit = 100000;
     for (i = 0; i < MACHINES; i++) begin(i, 1);
     join(0, 1, 1);
+    join(2, 1, 1);
     poll_all(0);
     poll_all(0);
-    acting = 0;
-    for (n = 0; n < 40; n++) {
+    for (n = 0; n < 80; n++) {
+        acting = n % 2 * 2;
         memset(&said[n], 0, sizeof(said[0]));
+        said[n].from = acting;
         said[n].to = -1;
         said[n].wanted[1] = 1;
         said_count = n + 1;
         said[n].len = (size_t)sprintf(text, "line %d ", n);
-        CHECK(copy[0]->say(0, text, said[n].len) == CHAT_OK);
+        CHECK(copy[acting]->say(0, text, said[n].len) == CHAT_OK);
     }
+    CHECK(end[1][0].count <= 4 && end[1][2].count <= 4);    /* to begin with */
     for (i = 0; i < 300; i++) {
-        CHECK(end[1][0].count <= CHAT_AHEAD);
+        int before = got, k;
+
         poll_all(0);
+        for (k = got = 0; k < n; k++) got += said[k].arrived[1];
+        if (got - before > most) most = got - before;
     }
-    for (i = 0; i < n; i++) got += said[i].arrived[1];
+    CHECK(most > 8 && most <= 2 * CHAT_AHEAD);
     CHECK(got == n);
     for (i = 0; i < MACHINES; i++) { acting = i; copy[i]->stop(); }
 }
@@ -399,12 +415,58 @@ static void one_does_not_answer(void)
     for (i = 0; i < MACHINES; i++) { acting = i; copy[i]->stop(); }
 }
 
+/* A line goes at once and does not wait for others to go with it. */
+static void at_once(void)
+{
+    int i;
+
+    begin_evening(3);
+    queue_limit = 100000;
+    for (i = 0; i < 2; i++) begin(i, 1);
+    join(0, 1, 1);
+    for (i = 0; i < 20; i++) poll_all(0);
+    memset(&said[0], 0, sizeof(said[0]));
+    said[0].to = -1;
+    said[0].wanted[1] = 1;
+    said[0].len = 7;
+    said_count = 1;
+    acting = 0;
+    CHECK(end[1][0].count == 0);
+    CHECK(copy[0]->say(0, "line 0 ", 7) == CHAT_OK);
+    CHECK(end[1][0].count == 1);
+    for (i = 0; i < 20; i++) poll_all(0);
+    CHECK(said[0].arrived[1] == 1);
+    for (i = 0; i < 2; i++) { acting = i; copy[i]->stop(); }
+}
+
+/* A damaged message shows nothing and reads nothing that is not in it. */
+static void damaged(void)
+{
+    static const unsigned char more[] = { 0x01, 0xF4, 0, 0, 0, 9, 0, 0, 0, 1, 0, 'x', 'x' };
+    static const unsigned char less[] = { 0, 8, 0, 0, 0, 9, 0, 0, 0, 1, 0, 'x', 'x' };
+    int i;
+
+    begin_evening(3);
+    queue_limit = 100000;
+    for (i = 0; i < 2; i++) begin(i, 1);
+    join(0, 1, 1);
+    poll_all(0);
+    CHECK(PT_Send(&net[0], &end[0][1], 1, more, sizeof(more)) == PT_OK);
+    CHECK(PT_Send(&net[0], &end[0][1], 1, less, sizeof(less)) == PT_OK);
+    CHECK(PT_Send(&net[0], &end[0][1], 1, more, 1) == PT_OK);
+    for (i = 0; i < 20; i++) poll_all(0);
+    CHECK(end[1][0].count == 0);
+    for (i = 0; i < 2; i++) { acting = i; copy[i]->stop(); }
+}
+
 int main(int argc, char **argv)
 {
     unsigned long seed, evenings = argc > 1 ? strtoul(argv[1], NULL, 10) : 2000;
     for (seed = 1; seed <= evenings; seed++) one_evening(seed);
     full_store();
     a_few_at_a_time();
+    at_once();
+    damaged();
     one_does_not_answer();
     printf("%lu evenings: every line arrived once, or its writer was told\n", evenings);
     return 0;

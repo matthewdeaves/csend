@@ -44,7 +44,7 @@ function(csend_library name tag dir)
     endif()
 endfunction()
 csend_library(clog v1.7.4 CLOG_DIR)
-csend_library(peertalk a4e274869f537696afca0c2c780e47eccb15a76f PEERTALK_DIR)
+csend_library(peertalk c69efdfbc068499efb552eaa1fc57b12636ab11e PEERTALK_DIR)
 
 set(WARNINGS -Wall -Wextra)
 set(CHAT shared/chat.c shared/text.c)
@@ -52,6 +52,7 @@ set(CHAT shared/chat.c shared/text.c)
 if(PT_PLATFORM STREQUAL "POSIX")
     add_executable(csend-posix
         posix/main.c
+        posix/clock.c
         posix/command.c
         posix/input.c
         posix/screen_json.c
