@@ -15,12 +15,4 @@ build*/
 .idea/
 compile_commands.json
 
-# Working notes / scratch
-peertalk-sdk-prompt.md
-
-# Autorun logs
-logs/
-
-# Downloads from hardware testing
-downloads/
 .claude/mcp-servers/classic-mac-hardware/machines.json
