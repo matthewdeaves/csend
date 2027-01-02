@@ -917,6 +917,33 @@ static void check_mac_typing(void)
     type_letters(a, 1);
 }
 
+/* While the Save dialog stands on the Mac, the others hear that their lines
+   arrive, and nobody is cut off */
+static void check_mac_save(void)
+{
+    Chat  *a = start("Linux");
+    int    i, from, others = 0, opened[2];
+    double ms;
+
+    meet(1);
+    opened[0] = ask_mac("raw", "key cmd-s");
+    opened[1] = ask_mac("raw", "wait text \"Save\" 10s");
+    answer(opened[0]);
+    if (gave_up(answer(opened[1]))) fault("no Save dialog came");
+    from = a->lines;
+    for (i = 0; i < 20; i++) {          /* longer than it takes to be cut off */
+        quiet(1000);
+        if (i % 5 == 0) tell(a, "a line while the dialog is open");
+    }
+    ms = drawn_after(a, "zzbehindq", "zzbehindq", 10);
+    for (i = from; i < a->lines; i++)
+        others += strstr(a->line[i].text, " is cut") || strstr(a->line[i].text, "not arrive");
+    printf("20 s with the Save dialog open: %d warnings on Linux, a line is drawn behind it after %.0f ms\n",
+           others, ms);
+    if (others || ms < 0) fault("the chat stands still behind the Save dialog");
+    mac("raw", "key cmd-.");
+}
+
 /* How much of the Mac's time is spent outside WaitNextEvent while nobody types.
    It is looked at 1000 times; it is waiting when the stack holds the address
    behind the WaitNextEvent trap. */
@@ -969,7 +996,7 @@ static const struct { const char *name; void (*run)(void); } checks[] = {
     { "names", check_same_name }, { "accents", check_accents }, { "evening", check_evening },
     { "eight", check_eight }, { "frozen", check_frozen }, { "alone", check_alone },
     { "to-mac", check_to_mac }, { "from-mac", check_from_mac }, { "mac-idle", check_mac_idle }, { "mac-full", check_mac_full },
-    { "mac-typing", check_mac_typing },
+    { "mac-typing", check_mac_typing }, { "mac-save", check_mac_save },
 };
 
 int main(int argc, char **argv)

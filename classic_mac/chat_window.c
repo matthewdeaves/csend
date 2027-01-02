@@ -502,26 +502,31 @@ Boolean ChatWindowMayQuit(void)
 
 /* ------------------------------------------------------- alerts and files */
 
-/* An alert may stand for minutes. The chat goes on behind it, or the others
+/* A dialog may stand for minutes. The chat goes on behind it, or the others
    would see us cut off after eight seconds. */
+static pascal Boolean WhileSaving(DialogPtr dialog, EventRecord *event, short *item)
+{
+    if (gChatWindow) {
+        ChatWindowWork();
+        if (event->what == updateEvt && (WindowPtr)event->message == gChatWindow) {
+            BeginUpdate(gChatWindow);
+            ChatWindowDraw();
+            EndUpdate(gChatWindow);
+        }
+    }
+    SetPort((GrafPtr)dialog);
+    return false;
+}
+
 static pascal Boolean WhileAsking(DialogPtr dialog, EventRecord *event, short *item)
 {
     char key = (char)(event->message & charCodeMask);
 
-    if (gChatWindow)
-        ChatWindowWork();
-    SetPort((GrafPtr)dialog);
-    if (event->what == keyDown && (key == '\r' || key == 3)) {
-        *item = 1;
-        return true;
-    }
-    if (event->what == updateEvt && (WindowPtr)event->message == gChatWindow) {
-        BeginUpdate(gChatWindow);
-        ChatWindowDraw();
-        EndUpdate(gChatWindow);
-        SetPort((GrafPtr)dialog);
-    }
-    return false;
+    WhileSaving(dialog, event, item);
+    if (event->what != keyDown || (key != '\r' && key != 3))
+        return false;
+    *item = 1;
+    return true;
 }
 
 static short Ask(short alert, const unsigned char *sentence)
@@ -573,12 +578,15 @@ static OSErr SaveTalk(const SFReply *reply)
 
 void ChatWindowSave(void)
 {
+    static ModalFilterUPP filter = NULL;
     SFReply reply;
     Point   where;
 
     where.h = (qd.screenBits.bounds.right - 304) / 2;
     where.v = 80;
-    SFPutFile(where, "\pSave the talk as:", "\pTalk", NULL, &reply);
+    if (!filter)
+        filter = NewModalFilterUPP(WhileSaving);
+    SFPPutFile(where, "\pSave the talk as:", "\pTalk", NULL, &reply, putDlgID, filter);
     if (!reply.good)
         return;
     switch (SaveTalk(&reply)) {
