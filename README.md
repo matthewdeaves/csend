@@ -6,7 +6,7 @@ Chat between old Macs and new machines on one network. Nobody needs a server or 
   <img src="docs/images/mac-se.png" alt="csend on a Mac SE with System 6" width="512"/>
 </p>
 
-It runs on a Mac SE with System 6, on later Macs up to Mac OS 9, on Linux and on macOS. The network is the work of [PeerTalk](https://github.com/matthewdeaves/peertalk).
+It runs on a Mac SE with System 6, on later Macs up to Mac OS 9, on Linux, and on Mac OS X from 10.4 to the macOS of today. The network is the work of [PeerTalk](https://github.com/matthewdeaves/peertalk).
 
 - A line goes to everyone, or to one person you choose, and before you press Return you see to whom.
 - A line that did not arrive is never passed over in silence. If a cable comes out for a moment, the line arrives when it is back. If the other does not come back, csend names the line he may not have got.

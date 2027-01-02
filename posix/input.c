@@ -3,11 +3,11 @@
 #include "input.h"
 
 #include <errno.h>
-#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/select.h>
 #include <termios.h>
 #include <unistd.h>
 #include <wchar.h>
@@ -260,13 +260,18 @@ void input_stop(void)
 
 void input_wait(int ms, int reading)
 {
-    struct pollfd typed;
-    char          bytes[4096];
-    ssize_t       n;
+    fd_set         typed;
+    struct timeval wait;
+    int            look = reading && !g_ended;
+    char           bytes[4096];
+    ssize_t        n;
 
-    typed.fd = STDIN_FILENO;
-    typed.events = POLLIN;
-    if (poll(&typed, reading && !g_ended ? 1 : 0, ms) <= 0 || !typed.revents)
+    /* not poll: that cannot wait for a terminal on old versions of Mac OS X */
+    FD_ZERO(&typed);
+    FD_SET(STDIN_FILENO, &typed);
+    wait.tv_sec = ms / 1000;
+    wait.tv_usec = ms % 1000 * 1000;
+    if (select(STDIN_FILENO + 1, look ? &typed : NULL, NULL, NULL, &wait) <= 0)
         return;
     n = read(STDIN_FILENO, bytes, sizeof(bytes));
     if (n > 0)

@@ -13,6 +13,9 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach/mach_time.h>
+#endif
 
 #include "chat.h"
 #include "clog.h"
@@ -40,10 +43,18 @@ static void on_signal(int number)
 
 static unsigned long now_ms(void)
 {
+#ifdef __APPLE__        /* clock_gettime came with Mac OS X 10.12 */
+    mach_timebase_info_data_t base;
+
+    mach_timebase_info(&base);
+    return (unsigned long)(unsigned long long)((double)mach_absolute_time() * base.numer /
+                                               base.denom / 1e6);
+#else
     struct timespec t;
 
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (unsigned long)t.tv_sec * 1000UL + (unsigned long)t.tv_nsec / 1000000UL;
+#endif
 }
 
 static void line_came(int from, int only_you, const char *text, size_t len)
