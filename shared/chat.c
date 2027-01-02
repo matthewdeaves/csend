@@ -58,7 +58,7 @@ static struct {
     unsigned long departures;
     unsigned long began;
     unsigned long stuck_line, stuck_since;  /* the oldest line, store full */
-    int           clock_runs, met_somebody, hinted, listening;
+    int           clock_runs, met_somebody, somebody_near, hinted, listening;
     int           unsent, confirmed, changed;
     Person        person[CHAT_PEOPLE];
 } g;
@@ -542,6 +542,10 @@ static void tell_if_alone(unsigned long now)
 {
     if (!g.clock_runs) {
         g.clock_runs = 1;
+        g.began = now;
+    }
+    if (!g.somebody_near && PT_GetPeerCount(g.ctx) > 0) {
+        g.somebody_near = 1;        /* give the link its time */
         g.began = now;
     }
     if (g.hinted || g.met_somebody || now - g.began < ALONE_MS)
