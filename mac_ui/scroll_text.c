@@ -87,14 +87,19 @@ static void ScrollTo(ScrollText *st, short top)
         st->unread = false;
 }
 
+/* Drawing the bar takes a Mac SE 23 ms, as long as the line itself, so it is
+   drawn at most once, and not at all while the box stays at the bottom. */
 static void SetBar(ScrollText *st)
 {
     short last = LastTop(st), top = Top(st);
+    short oldLast = (*st->bar)->contrlMax, oldTop = (*st->bar)->contrlValue;
 
-    if (GetControlMaximum(st->bar) != last)
-        SetControlMaximum(st->bar, last);
-    if (GetControlValue(st->bar) != top)
-        SetControlValue(st->bar, top);
+    (*st->bar)->contrlMax = last;
+    (*st->bar)->contrlValue = top;
+    if (oldLast > 0 && oldTop == oldLast && last > 0 && top == last)
+        return;
+    if (oldLast != last || oldTop != top)
+        Draw1Control(st->bar);
 }
 
 static void DrawRows(ScrollText *st)
@@ -168,7 +173,9 @@ void ScrollTextShow(ScrollText *st)
     short   from = (*st->text)->selStart, to = (*st->text)->selEnd;
     long    size = st->pendingSize, least, length;
     Boolean following = Top(st) >= LastTop(st), redraw = false;
-    short   rows, before;
+    short   rows;
+    Boolean plain;
+    Rect    nothing = { 0, 0, 0, 0 };
 
     if (size == 0)
         return;
@@ -184,11 +191,16 @@ void ScrollTextShow(ScrollText *st)
         from = from > length ? from - (short)length : 0;
         to = to > length ? to - (short)length : 0;
     }
-    before = (*st->text)->nLines;
-    if (following && !redraw && before < RowsInView(st))
-        redraw = true;                  /* the view is not full yet */
+    /* In a view that is not full yet TextEdit draws the new rows by itself.
+       With a selection it would also draw that anew, so then we do it. */
+    plain = !(*st->text)->active;
+    if (following && !plain && (*st->text)->nLines < RowsInView(st))
+        redraw = true;
     TESetSelect(32767, 32767, st->text);
+    if (plain && !redraw)
+        SetClip(saved.clip);
     TEInsert(st->pending, size, st->text);
+    ClipRect(&nothing);
     TESetSelect(from, to, st->text);
     if (following && LastTop(st) - Top(st) >= RowsInView(st))
         redraw = true;                  /* nothing that is seen stays */
