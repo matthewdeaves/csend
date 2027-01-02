@@ -1,474 +1,239 @@
 /*
- * Classic Mac P2P Messenger - PeerTalk Implementation
- *
- * Single-threaded event-driven architecture using PeerTalk SDK
- * for all networking. PT_Poll() is called from HandleIdleTasks()
- * in the main event loop.
+ * csend for the classic Mac, System 6 to Mac OS 9: menus and events. The
+ * window is in chat_window.c, the chat in shared/chat.c.
  */
-
-/* Required Toolbox headers in dependency order */
-#include <MacTypes.h>
-#include <Quickdraw.h>
-#include <Fonts.h>
-#include <Events.h>
-#include <Windows.h>
-#include <TextEdit.h>
-#include <Dialogs.h>
-#include <Menus.h>
-#include <Devices.h>
-#include <Lists.h>
-#include <Controls.h>
 #include <AppleEvents.h>
-#include <Resources.h>
-#include <OSUtils.h>
-#include <Sound.h>
-#include <stdlib.h>
-#include <stdio.h>
-#include <string.h>
+#include <Devices.h>
+#include <Dialogs.h>
+#include <Events.h>
+#include <Fonts.h>
+#include <Gestalt.h>
+#include <Menus.h>
+#include <Quickdraw.h>
+#include <TextEdit.h>
+#include <ToolUtils.h>
+#include <Windows.h>
 
+#include "chat_window.h"
 #include "clog.h"
-#include "peertalk.h"
-#include "peertalk_bridge.h"
-#include "dialog.h"
-#include "dialog_peerlist.h"
-#include "dialog_input.h"
-#include "dialog_messages.h"
-#include "../shared/common_defs.h"
-#include "../shared/test.h"
-#include "test.h"
 
-/* Compatibility macros for extracting high/low words from MenuSelect result */
-#ifndef HiWord
-#define HiWord(x) ((short)(((long)(x) >> 16) & 0xFFFF))
-#endif
-#ifndef LoWord
-#define LoWord(x) ((short)((long)(x) & 0xFFFF))
-#endif
+enum { mApple = 128, mFile, mEdit };
+enum { iAbout = 1 };
+enum { iSave = 1, iLookAgain = 3, iQuit = 5 };
+enum { iUndo = 1, iCut = 3, iCopy, iPaste, iClear, iSelectAll };
 
-/* Global application state */
-Boolean gDone = false;
-PT_Context *g_ctx = NULL;
+/* PeerTalk has no way to wake a program, so it has to be asked. These are
+   ticks between two looks: while people talk, and when nobody has for a
+   while and other programs should have the Mac. */
+#define TALKING_SLEEP 2
+#define QUIET_SLEEP   10
 
-/* Timing constants using TickCount() (60 ticks per second) */
-unsigned long gLastPeerListUpdateTime = 0;
-const unsigned long kPeerListUpdateIntervalTicks = 5 * 60;  /* 5 seconds */
+static Boolean sQuit, sInFront = true;
 
-#define kAppleMenuID 1
-#define kFileMenuID 128
-#define kAboutItem 1
-#define kPerformTestItem 1
-#define kQuitItem 2
+/* ---------------------------------------------------------------- start */
 
-static AEEventHandlerUPP gAEQuitAppUPP = NULL;
-
-void InitializeToolbox(void);
-void InstallAppleEventHandlers(void);
-pascal OSErr MyAEQuitApplication(const AppleEvent *theAppleEvent, AppleEvent *reply, long handlerRefCon);
-void HandleMenuChoice(long menuResult);
-void MainEventLoop(void);
-void HandleEvent(EventRecord *event);
-void HandleIdleTasks(void);
-
-int main(void)
+static pascal OSErr QuitAsked(const AppleEvent *event, AppleEvent *reply, long refcon)
 {
-    Boolean dialogOk;
-    PT_Status st;
-
-    clog_init("csend_mac.log", CLOG_LVL_INFO);
-
-    /* Expand application heap to maximum before Toolbox initialization */
-    MaxApplZone();
-    InitializeToolbox();
-
-    CLOG_INFO("Starting Classic Mac P2P Messenger...");
-
-    /* Initialize PeerTalk */
-    st = PT_Init(&g_ctx, "Mac");
-    if (st != PT_OK) {
-        CLOG_ERR("PT_Init failed: %d", (int)st);
-        StopAlert(128, nil);
-        if (gAEQuitAppUPP) {
-            DisposeAEEventHandlerUPP(gAEQuitAppUPP);
-        }
-        clog_shutdown();
-        return 1;
-    }
-
-    /* Register message types and callbacks */
-    bridge_mac_init(g_ctx);
-
-    CLOG_INFO("PeerTalk initialized.");
-
-    dialogOk = InitDialog();
-    if (!dialogOk) {
-        CLOG_ERR("Dialog initialization failed. Exiting.");
-        PT_Shutdown(g_ctx);
-        if (gAEQuitAppUPP) {
-            DisposeAEEventHandlerUPP(gAEQuitAppUPP);
-        }
-        clog_shutdown();
-        return 1;
-    }
-
-    AppendToMessagesTE("Classic Mac P2P Messenger Started.\r");
-
-    /* Start peer discovery */
-    st = PT_StartDiscovery(g_ctx);
-    if (st != PT_OK) {
-        CLOG_WARN("PT_StartDiscovery failed: %d", (int)st);
-        AppendToMessagesTE("Warning: Discovery failed to start.\r");
-    } else {
-        CLOG_INFO("Peer discovery started.");
-        AppendToMessagesTE("Peer discovery started.\r");
-    }
-
-    CLOG_INFO("Dialog initialized. Entering main event loop...");
-
-    MainEventLoop();
-
-    CLOG_INFO("Initiating shutdown sequence...");
-    AppendToMessagesTE("Shutting down...\r");
-
-    PT_Shutdown(g_ctx);
-    g_ctx = NULL;
-    CLOG_INFO("PeerTalk shut down.");
-
-    CleanupDialog();
-    CLOG_INFO("Dialog resources cleaned up.");
-
-    if (gAEQuitAppUPP) {
-        DisposeAEEventHandlerUPP(gAEQuitAppUPP);
-        gAEQuitAppUPP = NULL;
-    }
-
-    CLOG_INFO("Application terminated gracefully.");
-    clog_shutdown();
-    return 0;
+    sQuit = ChatWindowMayQuit();
+    return sQuit ? noErr : userCanceledErr;
 }
 
-void InitializeToolbox(void)
+/* System 6 has no Apple events: to call for them there is a system error. */
+static Boolean HasAppleEvents(void)
 {
-    Handle menuBar;
-    MenuHandle appleMenu;
+    long answer;
 
+    return Gestalt(gestaltAppleEventsAttr, &answer) == noErr && (answer & (1L << gestaltAppleEventsPresent));
+}
+
+static void StartToolbox(void)
+{
+    Handle bar;
+
+    MaxApplZone();
+    MoreMasters();
+    MoreMasters();
     InitGraf(&qd.thePort);
     InitFonts();
     InitWindows();
     InitMenus();
     TEInit();
     InitDialogs(NULL);
-
-    menuBar = GetNewMBar(128);
-    if (menuBar == NULL) {
-        CLOG_ERR("GetNewMBar(128) failed! Check MBAR resource.");
-    } else {
-        SetMenuBar(menuBar);
-        appleMenu = GetMenuHandle(kAppleMenuID);
-        if (appleMenu) {
-            AppendResMenu(appleMenu, 'DRVR');
-        }
+    InitCursor();
+    bar = GetNewMBar(128);
+    if (bar) {
+        SetMenuBar(bar);
+        AppendResMenu(GetMenuHandle(mApple), 'DRVR');
         DrawMenuBar();
     }
-
-    InstallAppleEventHandlers();
-    InitCursor();
+    if (HasAppleEvents())
+        AEInstallEventHandler(kCoreEventClass, kAEQuitApplication,
+                              NewAEEventHandlerUPP(QuitAsked), 0, false);
 }
 
-void InstallAppleEventHandlers(void)
+/* A log for whoever looks for a fault: hold Option while csend starts. */
+static void StartLog(void)
 {
-    OSErr err;
+    KeyMap         keys;
+    unsigned char *map = (unsigned char *)keys;
 
-    if (gAEQuitAppUPP == NULL) {
-        gAEQuitAppUPP = NewAEEventHandlerUPP(MyAEQuitApplication);
-        if (gAEQuitAppUPP == NULL) {
-            CLOG_ERR("NewAEEventHandlerUPP failed for MyAEQuitApplication!");
-            return;
-        }
-    }
-
-    err = AEInstallEventHandler(kCoreEventClass, kAEQuitApplication, gAEQuitAppUPP,
-                                0L, false);
-    if (err != noErr) {
-        CLOG_ERR("AEInstallEventHandler failed for kAEQuitApplication: %d", err);
-    }
+    GetKeys(keys);
+    if (!(map[7] & 4))
+        return;
+    clog_set_file("csend Log");
+    clog_init("csend", CLOG_LVL_INFO);
 }
 
-pascal OSErr MyAEQuitApplication(const AppleEvent *theAppleEvent, AppleEvent *reply, long handlerRefCon)
+/* ---------------------------------------------------------------- menus */
+
+static void SetMenuItems(void)
 {
-    (void)theAppleEvent;
-    (void)reply;
-    (void)handlerRefCon;
-    CLOG_INFO("Received kAEQuitApplication Apple Event. Setting gDone=true.");
-    gDone = true;
-    return noErr;
+    MenuHandle file = GetMenuHandle(mFile);
+
+    if (ChatWindowIsOnline())
+        DisableItem(file, iLookAgain);
+    else
+        EnableItem(file, iLookAgain);
 }
 
-void HandleMenuChoice(long menuResult)
+static void DoMenu(long choice)
 {
-    short menuID = HiWord(menuResult);
-    short menuItem = LoWord(menuResult);
-    Str255 daName;
+    short  item = LoWord(choice);
+    Str255 name;
 
-    switch (menuID) {
-    case kAppleMenuID:
-        if (menuItem == kAboutItem) {
-            Alert(129, nil);
-        } else {
-            MenuHandle appleMenu = GetMenuHandle(kAppleMenuID);
-            if (appleMenu) {
-                GetMenuItemText(appleMenu, menuItem, daName);
-                OpenDeskAcc(daName);
-            }
+    switch (HiWord(choice)) {
+    case mApple:
+        if (item == iAbout)
+            TellUser("csend lets people on the same network write to each other: old Macs and new "
+                     "ones, and Linux. Choose who gets your line on the left, type it, and press "
+                     "Return.");
+        else {
+            GetMenuItemText(GetMenuHandle(mApple), item, name);
+            OpenDeskAcc(name);
         }
         break;
-    case kFileMenuID:
-        if (menuItem == kPerformTestItem) {
-            CLOG_INFO("File->Perform Test selected");
-            if (!is_automated_test_running()) {
-                PerformAutomatedTest();
-            } else {
-                CLOG_INFO("Test is already in progress.");
-            }
-        } else if (menuItem == kQuitItem) {
-            CLOG_INFO("File->Quit selected. Setting gDone=true.");
-            gDone = true;
-        }
+    case mFile:
+        if (item == iSave) ChatWindowSave();
+        else if (item == iLookAgain) ChatWindowGoOnline();
+        else if (item == iQuit) sQuit = ChatWindowMayQuit();
         break;
-    default:
+    case mEdit:
+        if (SystemEdit(item - 1)) break;
+        switch (item) {
+        case iUndo:      ChatWindowDo(kFieldUndo); break;
+        case iCut:       ChatWindowDo(kFieldCut); break;
+        case iCopy:      ChatWindowDo(kFieldCopy); break;
+        case iPaste:     ChatWindowDo(kFieldPaste); break;
+        case iClear:     ChatWindowDo(kFieldClear); break;
+        case iSelectAll: ChatWindowDo(kFieldSelectAll); break;
+        }
         break;
     }
     HiliteMenu(0);
 }
 
-void MainEventLoop(void)
+/* --------------------------------------------------------------- events */
+
+static void DoMouse(const EventRecord *event)
 {
-    EventRecord event;
-    Boolean gotEvent;
-    long sleepTime = 15L; /* 15 ticks = 250ms for TextEdit cursor blinking */
-    static unsigned long lastIdleTime = 0;
+    WindowPtr window;
+    short     part = FindWindow(event->where, &window);
+    Rect      screen = qd.screenBits.bounds;
 
-    while (!gDone) {
-        unsigned long currentTime = TickCount();
-        if (currentTime - lastIdleTime >= 15) {
-            if (gMessagesTE != NULL) TEIdle(gMessagesTE);
-            IdleInputTE();
-            lastIdleTime = currentTime;
-        }
-
-        HandleIdleTasks();
-
-        gotEvent = WaitNextEvent(everyEvent, &event, sleepTime, NULL);
-        if (gotEvent) {
-            Boolean eventHandledByApp = false;
-
-            if (event.what == mouseDown) {
-                WindowPtr whichWindow;
-                short windowPart = FindWindow(event.where, &whichWindow);
-
-                if (windowPart == inMenuBar) {
-                    long menuResult = MenuSelect(event.where);
-                    if (HiWord(menuResult) != 0) {
-                        HandleMenuChoice(menuResult);
-                    }
-                    eventHandledByApp = true;
-                } else if (whichWindow == (WindowPtr)gMainWindow && windowPart == inContent) {
-                    Point localPt = event.where;
-                    ControlHandle foundControl;
-                    short foundControlPart;
-                    GrafPtr oldPort;
-
-                    GetPort(&oldPort);
-                    SetPort((GrafPtr)GetWindowPort(gMainWindow));
-                    GlobalToLocal(&localPt);
-
-                    foundControlPart = FindControl(localPt, whichWindow, &foundControl);
-                    if (foundControl == gMessagesScrollBar && foundControlPart != 0 &&
-                            (**foundControl).contrlVis && (**foundControl).contrlHilite == 0) {
-                        if (foundControlPart == kControlIndicatorPart) {
-                            short oldValue = GetControlValue(foundControl);
-                            TrackControl(foundControl, localPt, nil);
-                            short newValue = GetControlValue(foundControl);
-                            if (newValue != oldValue) {
-                                ScrollMessagesTEToValue(newValue);
-                            }
-                        } else {
-                            TrackControl(foundControl, localPt, &MyScrollAction);
-                        }
-                        eventHandledByApp = true;
-                    } else if (!eventHandledByApp && gPeerListHandle != NULL && PtInRect(localPt, &(**gPeerListHandle).rView)) {
-                        eventHandledByApp = HandlePeerListClick(gMainWindow, &event);
-                    } else if (!eventHandledByApp) {
-                        Rect inputTERectDITL;
-                        DialogItemType itemTypeDITL;
-                        Handle itemHandleDITL;
-                        GetDialogItem(gMainWindow, kInputTextEdit, &itemTypeDITL, &itemHandleDITL, &inputTERectDITL);
-                        if (PtInRect(localPt, &inputTERectDITL)) {
-                            HandleInputTEClick(gMainWindow, &event);
-                            eventHandledByApp = true;
-                        }
-                    }
-                    SetPort(oldPort);
-                }
-            }
-
-            if (!eventHandledByApp && IsDialogEvent(&event)) {
-                DialogPtr whichDialog;
-                short itemHit;
-                if (DialogSelect(&event, &whichDialog, &itemHit)) {
-                    if (whichDialog == gMainWindow && itemHit > 0) {
-                        ControlHandle controlH;
-                        DialogItemType itemType;
-                        Handle itemHandle;
-                        Rect itemRect;
-                        short currentValue;
-
-                        switch (itemHit) {
-                        case kSendButton:
-                            HandleSendButtonClick();
-                            break;
-                        case kDebugCheckbox:
-                            GetDialogItem(gMainWindow, kDebugCheckbox, &itemType, &itemHandle, &itemRect);
-                            if (itemHandle && itemType == (ctrlItem + chkCtrl)) {
-                                controlH = (ControlHandle)itemHandle;
-                                currentValue = GetControlValue(controlH);
-                                SetControlValue(controlH, !currentValue);
-                                clog_set_level(GetControlValue(controlH) ? CLOG_LVL_DBG : CLOG_LVL_INFO);
-                                CLOG_INFO("Debug output %s.", GetControlValue(controlH) ? "ENABLED" : "DISABLED");
-                            }
-                            break;
-                        case kBroadcastCheckbox:
-                            GetDialogItem(gMainWindow, kBroadcastCheckbox, &itemType, &itemHandle, &itemRect);
-                            if (itemHandle && itemType == (ctrlItem + chkCtrl)) {
-                                controlH = (ControlHandle)itemHandle;
-                                currentValue = GetControlValue(controlH);
-                                SetControlValue(controlH, !currentValue);
-                                if (GetControlValue(controlH) == 1) {
-                                    DialogPeerList_DeselectAll();
-                                }
-                            }
-                            break;
-                        default:
-                            break;
-                        }
-                    }
-                    eventHandledByApp = true;
-                }
-            }
-
-            if (!eventHandledByApp) {
-                HandleEvent(&event);
-            }
-        }
+    switch (part) {
+    case inMenuBar:
+        SetMenuItems();
+        DoMenu(MenuSelect(event->where));
+        break;
+    case inSysWindow:
+        SystemClick(event, window);
+        break;
+    case inContent:
+        if (window != FrontWindow()) SelectWindow(window);
+        else if (window == gChatWindow) ChatWindowClick(event);
+        break;
+    case inDrag:
+        DragWindow(window, event->where, &screen);
+        break;
+    case inGrow:
+        if (window == gChatWindow) ChatWindowGrow(event->where);
+        break;
+    case inGoAway:
+        if (TrackGoAway(window, event->where)) sQuit = ChatWindowMayQuit();
+        break;
     }
 }
 
-void HandleIdleTasks(void)
+static void DoKey(const EventRecord *event)
 {
-    unsigned long currentTimeTicks = TickCount();
+    char key = (char)(event->message & charCodeMask);
 
-    /* Poll peertalk for network events */
-    PT_Poll(g_ctx);
-
-    /* Process automated test if running */
-    process_automated_test();
-
-    /* Periodic peer list refresh */
-    if (gPeerListNeedsRefresh ||
-            gLastPeerListUpdateTime == 0 ||
-            (currentTimeTicks < gLastPeerListUpdateTime) ||
-            (currentTimeTicks - gLastPeerListUpdateTime) >= kPeerListUpdateIntervalTicks) {
-        if (gPeerListHandle != NULL) {
-            UpdatePeerDisplayList(false);
+    if (event->modifiers & cmdKey) {
+        if (event->what == keyDown) {
+            SetMenuItems();
+            DoMenu(MenuKey(key));
         }
-        gPeerListNeedsRefresh = false;
-        gLastPeerListUpdateTime = currentTimeTicks;
-    }
+    } else
+        ChatWindowKey(key);
 }
 
-void HandleEvent(EventRecord *event)
+static void DoEvent(const EventRecord *event)
 {
-    short windowPart;
-    WindowPtr whichWindow;
-    char theChar;
+    WindowPtr window = (WindowPtr)event->message;
 
     switch (event->what) {
     case mouseDown:
-        windowPart = FindWindow(event->where, &whichWindow);
-        switch (windowPart) {
-        case inSysWindow:
-            SystemClick(event, whichWindow);
-            break;
-        case inDrag:
-            if (whichWindow == (WindowPtr)gMainWindow)
-                DragWindow(whichWindow, event->where, &qd.screenBits.bounds);
-            break;
-        case inGoAway:
-            if (whichWindow == (WindowPtr)gMainWindow && TrackGoAway(whichWindow, event->where)) {
-                gDone = true;
-            }
-            break;
-        case inContent:
-            if (whichWindow != FrontWindow()) {
-                SelectWindow(whichWindow);
-            }
-            break;
-        default:
-            break;
-        }
+        DoMouse(event);
         break;
     case keyDown:
     case autoKey:
-        theChar = event->message & charCodeMask;
-        if ((event->modifiers & cmdKey) != 0) {
-            long menuResult = MenuKey(theChar);
-            if (HiWord(menuResult) != 0) {
-                HandleMenuChoice(menuResult);
-            }
-        } else {
-            HandleInputTEKeyDown(event);
-        }
+        DoKey(event);
         break;
     case updateEvt:
-        whichWindow = (WindowPtr)event->message;
-        BeginUpdate(whichWindow);
-        if (whichWindow == (WindowPtr)gMainWindow) {
-            DrawDialog(whichWindow);
-            static unsigned long lastUpdateTime = 0;
-            unsigned long currentTime = TickCount();
-            if (currentTime - lastUpdateTime >= 6) {
-                UpdateDialogControls();
-                lastUpdateTime = currentTime;
-            }
-        }
-        EndUpdate(whichWindow);
+        BeginUpdate(window);
+        if (window == gChatWindow) ChatWindowDraw();
+        EndUpdate(window);
         break;
     case activateEvt:
-        whichWindow = (WindowPtr)event->message;
-        {
-            Boolean becomingActive = ((event->modifiers & activeFlag) != 0);
-            if (whichWindow == (WindowPtr)gMainWindow) {
-                ActivateDialogTE(becomingActive);
-                ActivatePeerList(becomingActive);
-                if (gMessagesScrollBar != NULL) {
-                    short maxScroll = GetControlMaximum(gMessagesScrollBar);
-                    short hiliteValue = 255;
-                    if (becomingActive && maxScroll > 0 && (**gMessagesScrollBar).contrlVis) {
-                        hiliteValue = 0;
-                    }
-                    HiliteControl(gMessagesScrollBar, hiliteValue);
-                }
-            }
+        if (window == gChatWindow) ChatWindowActivate((event->modifiers & activeFlag) != 0);
+        break;
+    case osEvt:
+        if (((unsigned long)event->message >> 24) == suspendResumeMessage) {
+            sInFront = (event->message & resumeFlag) != 0;
+            ChatWindowActivate(sInFront);
+            if (sInFront) InitCursor();
         }
         break;
     case kHighLevelEvent:
-        {
-            OSErr aeErr = AEProcessAppleEvent(event);
-            if (aeErr != noErr && aeErr != errAEEventNotHandled) {
-                CLOG_ERR("AEProcessAppleEvent error: %d", aeErr);
-            }
-        }
-        break;
-    default:
+        AEProcessAppleEvent(event);
         break;
     }
+}
+
+int main(void)
+{
+    EventRecord event;
+    Boolean     talking = true;
+
+    StartToolbox();
+    StartLog();
+    if (!ChatWindowOpen()) {
+        TellUser("There is not enough memory for csend. Quit other programs and try again.");
+        return 1;
+    }
+    /* draw the window before the network holds the Mac for a second */
+    while (WaitNextEvent(everyEvent, &event, 0, NULL))
+        DoEvent(&event);
+    ChatWindowGoOnline();
+
+    while (!sQuit) {
+        if (WaitNextEvent(everyEvent, &event, talking ? TALKING_SLEEP : QUIET_SLEEP, NULL))
+            DoEvent(&event);
+        else if (sInFront)
+            ChatWindowIdle();
+        talking = ChatWindowWork();
+    }
+    ChatWindowClose();
+    clog_shutdown();
+    return 0;
 }
