@@ -46,6 +46,8 @@ static char          sLabelText[160];
 static Boolean       sOnline, sPeopleChanged, sTalkActive;
 static unsigned long sTalked;       /* when somebody last said something */
 
+static short Ask(short alert, const unsigned char *sentence);
+
 static void Beep(void)
 {
 #ifndef CSEND_SILENT
@@ -478,10 +480,8 @@ Boolean ChatWindowMayQuit(void)
         ChatWindowWork();
         Delay(2, &ticks);
         if (TickCount() - began > QUIT_TICKS) {
-            InitCursor();
-            ParamText("\pYour last lines have not reached everyone yet. If you quit now, somebody "
-                      "may miss them.", "\p", "\p", "\p");
-            if (CautionAlert(kWaitAlert, NULL) == 1)
+            if (Ask(kWaitAlert, "\pYour last lines have not reached everyone yet. If you quit now, somebody "
+                      "may miss them.") == 1)
                 return false;
             break;
         }
@@ -492,6 +492,39 @@ Boolean ChatWindowMayQuit(void)
 
 /* ------------------------------------------------------- alerts and files */
 
+/* An alert may stand for minutes. The chat goes on behind it, or the others
+   would see us cut off after eight seconds. */
+static pascal Boolean WhileAsking(DialogPtr dialog, EventRecord *event, short *item)
+{
+    char key = (char)(event->message & charCodeMask);
+
+    if (gChatWindow)
+        ChatWindowWork();
+    SetPort((GrafPtr)dialog);
+    if (event->what == keyDown && (key == '\r' || key == 3)) {
+        *item = 1;
+        return true;
+    }
+    if (event->what == updateEvt && (WindowPtr)event->message == gChatWindow) {
+        BeginUpdate(gChatWindow);
+        ChatWindowDraw();
+        EndUpdate(gChatWindow);
+        SetPort((GrafPtr)dialog);
+    }
+    return false;
+}
+
+static short Ask(short alert, const unsigned char *sentence)
+{
+    static ModalFilterUPP filter = NULL;
+
+    if (!filter)
+        filter = NewModalFilterUPP(WhileAsking);
+    InitCursor();
+    ParamText(sentence, "\p", "\p", "\p");
+    return alert == kWaitAlert ? CautionAlert(alert, filter) : NoteAlert(alert, filter);
+}
+
 void TellUser(const char *sentence)
 {
     Str255 text;
@@ -500,9 +533,7 @@ void TellUser(const char *sentence)
     if (size > 255) size = 255;
     text[0] = (unsigned char)size;
     BlockMoveData(sentence, text + 1, (long)size);
-    InitCursor();
-    ParamText(text, "\p", "\p", "\p");
-    NoteAlert(kMessageAlert, NULL);
+    Ask(kMessageAlert, text);
 }
 
 static OSErr SaveTalk(const SFReply *reply)
