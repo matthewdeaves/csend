@@ -368,13 +368,20 @@ static void send_kept(void)
         Person       *p = &g.person[i];
         unsigned long at;
         Kept         *kept;
+        int           ahead = 0;
 
         if (p->presence != CHAT_HERE)
             continue;
         EACH_KEPT(at, kept) {
             PT_Status status;
 
-            if (!(kept->want & BIT(i)) || (kept->sent & BIT(i)))
+            if (!(kept->want & BIT(i)))
+                continue;
+            if (ahead++ == CHAT_AHEAD) {
+                g.unsent = 1;       /* the rest when he has confirmed some */
+                break;
+            }
+            if (kept->sent & BIT(i))
                 continue;
             status = PT_Send(g.ctx, p->peer, MSG_LINE, message_of(kept), (size_t)kept->size);
             if (status != PT_OK) {

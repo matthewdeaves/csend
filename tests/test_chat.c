@@ -330,6 +330,37 @@ static void full_store(void)
     for (i = 0; i < MACHINES; i++) { acting = i; copy[i]->stop(); }
 }
 
+/* Many lines at once go a few at a time, as he confirms them, so that an old Mac
+   has never much to read in one go. */
+static void a_few_at_a_time(void)
+{
+    char text[32];
+    int i, n, got = 0;
+
+    begin_evening(3);
+    queue_limit = 100000;
+    for (i = 0; i < MACHINES; i++) begin(i, 1);
+    join(0, 1, 1);
+    poll_all(0);
+    poll_all(0);
+    acting = 0;
+    for (n = 0; n < 40; n++) {
+        memset(&said[n], 0, sizeof(said[0]));
+        said[n].to = -1;
+        said[n].wanted[1] = 1;
+        said_count = n + 1;
+        said[n].len = (size_t)sprintf(text, "line %d ", n);
+        CHECK(copy[0]->say(0, text, said[n].len) == CHAT_OK);
+    }
+    for (i = 0; i < 300; i++) {
+        CHECK(end[1][0].count <= CHAT_AHEAD);
+        poll_all(0);
+    }
+    for (i = 0; i < n; i++) got += said[i].arrived[1];
+    CHECK(got == n);
+    for (i = 0; i < MACHINES; i++) { acting = i; copy[i]->stop(); }
+}
+
 /* Who has stopped answering does not keep the others waiting for ever: after a
    while his lines are given up, he alone goes without, and the writer hears it. */
 static void one_does_not_answer(void)
@@ -373,6 +404,7 @@ int main(int argc, char **argv)
     unsigned long seed, evenings = argc > 1 ? strtoul(argv[1], NULL, 10) : 2000;
     for (seed = 1; seed <= evenings; seed++) one_evening(seed);
     full_store();
+    a_few_at_a_time();
     one_does_not_answer();
     printf("%lu evenings: every line arrived once, or its writer was told\n", evenings);
     return 0;

@@ -19,6 +19,11 @@
 /* The longest line, in bytes. Longer text is for the caller to divide. */
 #define CHAT_TEXT_MAX  3000
 
+/* So many lines go to one person before he has confirmed the first. An old Mac
+   reads all that has come in one go, 30 ms a line, and while it does it is
+   silent: seven people who paste forty lines each would have it cut off. */
+#define CHAT_AHEAD     10
+
 /* Room for chat_name, its ending zero counted. */
 #define CHAT_NAME_SIZE 56
 
