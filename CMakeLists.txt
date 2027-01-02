@@ -39,13 +39,12 @@ function(csend_library name tag dir)
         FetchContent_Declare(${name}
             GIT_REPOSITORY https://github.com/matthewdeaves/${name}.git
             GIT_TAG        ${tag}
-            GIT_SHALLOW    TRUE
         )
         FetchContent_MakeAvailable(${name})
     endif()
 endfunction()
 csend_library(clog v1.7.4 CLOG_DIR)
-csend_library(peertalk 8347e07deda17dc4e4a04eef865258377b705a2f PEERTALK_DIR)
+csend_library(peertalk a4e274869f537696afca0c2c780e47eccb15a76f PEERTALK_DIR)
 
 set(WARNINGS -Wall -Wextra)
 set(CHAT shared/chat.c shared/text.c)
