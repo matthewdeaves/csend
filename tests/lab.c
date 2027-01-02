@@ -5,8 +5,9 @@
  * types.
  *
  *   lab PROGRAM [-s FORMAT] CHECK...    each program in a network of its own
- *   lab PROGRAM -m SOCKET CHECK...      one program beside an emulated Mac,
- *                                       SOCKET being the emulator's control
+ *   lab PROGRAM -m SOCKET -b BRIDGE -n NET CHECK...   beside an emulated Mac: SOCKET
+ *                                       is the emulator's control, BRIDGE the
+ *                                       Mac's network, NET its first three numbers
  *
  * Needs the right to make networks (root in a container with SYS_ADMIN and
  * NET_ADMIN) and the `ip` program. tests/lab.sh starts it that way.
@@ -43,7 +44,7 @@ typedef struct {
     size_t have, size;
 } Chat;
 
-static const char *g_program, *g_say = "%s", *g_mac;
+static const char *g_program, *g_say = "%s", *g_mac, *g_bridge = "lab", *g_net = "10.99.0";
 static Chat g_chat[MAX_CHATS];
 static int  g_chats, g_faults;
 static double g_began;                  /* this check */
@@ -182,11 +183,11 @@ static void new_network(Chat *c)
     if (read(ready[0], &byte, 1) != 1) die("network");
     close(ready[0]);
     close(ready[1]);
-    shell("ip link add v%d type veth peer name eth0 netns %d && ip link set v%d master lab up",
-          c->number, (int)c->holder, c->number);
-    shell("nsenter -t %d -n sh -c 'ip addr add 10.99.0.%d/24 brd + dev eth0; ip link set lo up; "
+    shell("ip link add v%d type veth peer name eth0 netns %d && ip link set v%d master %s up",
+          c->number, (int)c->holder, c->number, g_bridge);
+    shell("nsenter -t %d -n sh -c 'ip addr add %s.%d/24 brd + dev eth0; ip link set lo up; "
           "ip link set eth0 up; ip route add 255.255.255.255/32 dev eth0'",
-          (int)c->holder, c->number + 10);
+          (int)c->holder, g_net, c->number + 100);
 }
 
 static void run(Chat *c, const char *name)
@@ -224,7 +225,7 @@ static Chat *start(const char *name)
     Chat *c = &g_chat[g_chats];
     memset(c, 0, sizeof(*c));
     c->number = g_chats;
-    if (!g_mac) new_network(c);
+    new_network(c);
     run(c, name);
     g_chats++;
     return c;
@@ -246,8 +247,7 @@ static void end_all(void)
         free(g_chat[i].line);
         free(g_chat[i].part);
     }
-    if (!g_mac)
-        for (i = 0; i < g_chats; i++) shell("ip link del v%d 2>/dev/null; true", i);
+    for (i = 0; i < g_chats; i++) shell("ip link del v%d 2>/dev/null; true", i);
     g_chats = 0;
 }
 
@@ -944,6 +944,56 @@ static void check_mac_save(void)
     mac("raw", "key cmd-.");
 }
 
+/* Seven others write to the Mac, and somebody writes there too: a minute of
+   lively talk, then everybody pastes six lines at once */
+static void check_mac_eight(void)
+{
+    enum { OTHERS = MAX_CHATS - 1, MINUTE = 20, PASTE = 6 };
+    Chat  *who[OTHERS];
+    char   text[200], sign[OTHERS][16], name[16];
+    int    i, k, from[OTHERS], arrived = 0, typed_lines = 0;
+    double began, ms, longest = 0;
+
+    for (i = 0; i < OTHERS; i++) {
+        snprintf(name, sizeof(name), "Person %d", i + 1);
+        who[i] = start(name);
+    }
+    meet(OTHERS);                       /* six programs and the Mac */
+    for (i = 0; i < OTHERS; i++) from[i] = who[i]->lines;
+    for (k = 0; k < MINUTE; k++) {      /* each a line every three seconds */
+        began = now_ms();
+        if (k % 4 == 0) { snprintf(text, sizeof(text), "mz%dz", typed_lines++); mac("type", text); mac("raw", "key return"); }
+        for (i = 0; i < OTHERS; i++) {
+            snprintf(text, sizeof(text), "line %d of a lively talk, as people write", k);
+            tell(who[i], text);
+            quiet(350);
+        }
+        if (now_ms() - began < 3000) quiet(3000 - (now_ms() - began));
+    }
+    ms = drawn_after(who[0], "zzlivelyq", "zzlivelyq", 15);
+    printf("after a minute of eight people talking, 2.3 lines a second: the next line is drawn on the Mac SE after %.0f ms\n", ms);
+    if (ms < 0) fault("the Mac fell behind");
+    for (i = 0; i < OTHERS; i++)
+        for (k = 0; k < typed_lines; k++) { snprintf(text, sizeof(text), "mz%dz", k); arrived += count(who[i], from[i], text) == 1; }
+    printf("lines typed on the Mac meanwhile that arrived once at each of %d: %d of %d\n", OTHERS, arrived, OTHERS * typed_lines);
+    if (arrived != OTHERS * typed_lines) fault("a line from the Mac is missing or double");
+    mac("raw", "clear");
+    began = now_ms();
+    for (i = 0; i < OTHERS; i++) {
+        for (k = 0; k < PASTE - 1; k++) { snprintf(text, sizeof(text), "paste %d of six", k); tell(who[i], text); }
+        snprintf(sign[i], sizeof(sign[i]), "ze%dq", i);
+        tell(who[i], sign[i]);
+    }
+    for (i = 0; i < OTHERS; i++) {
+        snprintf(text, sizeof(text), "wait text \"%s\" 40s", sign[i]);
+        if (gave_up(mac("raw", text))) { fault("the last line of person %d is not drawn", i + 1); return; }
+        ms = now_ms() - began;
+        if (ms > longest) longest = ms;
+    }
+    printf("seven people paste six lines each at once: all 42 are drawn on the Mac SE after %.0f ms\n", longest);
+    if (longest > 10000) fault("the Mac does not catch up within 10 s");
+}
+
 /* How much of the Mac's time is spent outside WaitNextEvent while nobody types.
    It is looked at 1000 times; it is waiting when the stack holds the address
    behind the WaitNextEvent trap. */
@@ -996,7 +1046,7 @@ static const struct { const char *name; void (*run)(void); } checks[] = {
     { "names", check_same_name }, { "accents", check_accents }, { "evening", check_evening },
     { "eight", check_eight }, { "frozen", check_frozen }, { "alone", check_alone },
     { "to-mac", check_to_mac }, { "from-mac", check_from_mac }, { "mac-idle", check_mac_idle }, { "mac-full", check_mac_full },
-    { "mac-typing", check_mac_typing }, { "mac-save", check_mac_save },
+    { "mac-typing", check_mac_typing }, { "mac-save", check_mac_save }, { "mac-eight", check_mac_eight },
 };
 
 int main(int argc, char **argv)
@@ -1005,10 +1055,12 @@ int main(int argc, char **argv)
     int i;
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGPIPE, SIG_IGN);
-    if (argc < 3) { fprintf(stderr, "usage: lab PROGRAM [-s FORMAT] [-m SOCKET] CHECK...\n"); return 2; }
+    if (argc < 3) { fprintf(stderr, "usage: lab PROGRAM [-s FORMAT] [-m SOCKET -b BRIDGE -n NET] CHECK...\n"); return 2; }
     g_program = argv[1];
     for (i = 2; i + 1 < argc && argv[i][0] == '-'; i += 2) {
         if (argv[i][1] == 's') g_say = argv[i + 1];
+        else if (argv[i][1] == 'b') g_bridge = argv[i + 1];
+        else if (argv[i][1] == 'n') g_net = argv[i + 1];
         else g_mac = argv[i + 1];
     }
     if (!g_mac) shell("ip link add lab type bridge mcast_snooping 0 && ip link set lab up");
