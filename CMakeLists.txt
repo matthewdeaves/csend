@@ -45,7 +45,7 @@ function(csend_library name tag dir)
     endif()
 endfunction()
 csend_library(clog v1.7.4 CLOG_DIR)
-csend_library(peertalk v2.0.0 PEERTALK_DIR)
+csend_library(peertalk 8347e07deda17dc4e4a04eef865258377b705a2f PEERTALK_DIR)
 
 set(WARNINGS -Wall -Wextra)
 set(CHAT shared/chat.c shared/text.c)
