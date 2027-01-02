@@ -767,11 +767,13 @@ static const char *answer(int s)
     return reply;
 }
 
-/* The emulator ends when it has waited in vain, sometimes before it says so */
-static const char *mac(const char *command, const char *rest)
+static const char *mac(const char *command, const char *rest) { return answer(ask_mac(command, rest)); }
+
+/* The emulator ends when it has waited in vain, and may say so, or only that it
+   has ended, or nothing. */
+static int gave_up(const char *reply)
 {
-    const char *reply = answer(ask_mac(command, rest));
-    return *reply ? reply : "TIMEOUT";
+    return !*reply || strstr(reply, "TIMEOUT") || strstr(reply, "powered off");
 }
 
 /* The Mac shows a line: from our Return to its being drawn */
@@ -790,7 +792,7 @@ static void check_to_mac(void)
         other = fork();         /* sends it while this one waits at the emulator */
         if (other == 0) { usleep(150000 + (unsigned)i % 11 * 23000); tell(a, text); _exit(0); }
         sent = now_ms() + 150 + i % 11 * 23;
-        if (strstr(mac("raw", wait), "TIMEOUT")) fault("line %d not drawn within 4 s", i);
+        if (gave_up(mac("raw", wait))) fault("line %d not drawn within 4 s", i);
         else t[n++] = now_ms() - sent;
         waitpid(other, NULL, 0);
         quiet(20);
@@ -810,8 +812,8 @@ static double drawn_after(Chat *a, const char *text, const char *sign, int secon
     usleep(150000);
     sent = now_ms();
     tell(a, text);
-    reply = answer(s);          /* nothing: the emulator gave up */
-    return !*reply || strstr(reply, "TIMEOUT") ? -1 : now_ms() - sent;
+    reply = answer(s);
+    return gave_up(reply) ? -1 : now_ms() - sent;
 }
 
 /* A burst, and a text that is long full */
@@ -899,7 +901,7 @@ static void type_letters(Chat *a, int with_lines)
         s[3] = ask_mac("raw", "x/2w 0x16A");
         before = ticks_in(answer(s[0]));
         answer(s[1]);
-        if (!strstr(answer(s[2]), "TIMEOUT")) after = ticks_in(answer(s[3]));
+        if (!gave_up(answer(s[2]))) after = ticks_in(answer(s[3]));
         if (!after) { fault("letter %d was not drawn", i); break; }
         t[n++] = (after - before) * 1000.0 / 60.15;
     }
