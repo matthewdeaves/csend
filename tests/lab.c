@@ -802,6 +802,7 @@ static void check_to_mac(void)
 static double drawn_after(Chat *a, const char *text, const char *sign, int seconds)
 {
     char wait[64];
+    const char *reply;
     double sent;
     int s;
     snprintf(wait, sizeof(wait), "wait text \"%s\" %ds", sign, seconds);
@@ -809,7 +810,8 @@ static double drawn_after(Chat *a, const char *text, const char *sign, int secon
     usleep(150000);
     sent = now_ms();
     tell(a, text);
-    return strstr(answer(s), "TIMEOUT") ? -1 : now_ms() - sent;
+    reply = answer(s);          /* nothing: the emulator gave up */
+    return !*reply || strstr(reply, "TIMEOUT") ? -1 : now_ms() - sent;
 }
 
 /* A burst, and a text that is long full */
@@ -868,6 +870,14 @@ static void check_from_mac(void)
     show_times("from Return on the Mac SE to Linux", t, n);
 }
 
+/* The low word of Ticks, out of "$0000016A: 0012 3456" */
+static unsigned ticks_in(const char *reply)
+{
+    unsigned high, low;
+    const char *p = strchr(reply, ':');
+    return p && sscanf(p + 1, "%x %x", &high, &low) == 2 ? high << 16 | low : 0;
+}
+
 /* A letter typed while lines come in: from the key to its being drawn */
 static void type_letters(Chat *a, int with_lines)
 {
@@ -876,19 +886,22 @@ static void type_letters(Chat *a, int with_lines)
     int i, n = 0;
     for (i = 0; i < 60; i++) {
         char key[16], wait[32];
-        double sent;
-        int s[2];
+        unsigned before = 0, after = 0;     /* by the Mac's own clock, in ticks */
+        int s[4];
         if (with_lines && i % 3 == 0) tell(a, "one more line to read");
         quiet(40 + i % 7 * 20);
         snprintf(key, sizeof(key), "key %c", letters[i % 6]);
         snprintf(wait, sizeof(wait), "wait text \"%c\" 3s", letters[i % 6]);
         mac("raw", "clear");
-        sent = now_ms();
-        s[0] = ask_mac("raw", key);
-        s[1] = ask_mac("raw", wait);
-        answer(s[0]);
-        if (strstr(answer(s[1]), "TIMEOUT")) { fault("letter %d was not drawn", i); break; }
-        t[n++] = now_ms() - sent;
+        s[0] = ask_mac("raw", "x/2w 0x16A");
+        s[1] = ask_mac("raw", key);
+        s[2] = ask_mac("raw", wait);
+        s[3] = ask_mac("raw", "x/2w 0x16A");
+        before = ticks_in(answer(s[0]));
+        answer(s[1]);
+        if (!strstr(answer(s[2]), "TIMEOUT")) after = ticks_in(answer(s[3]));
+        if (!after) { fault("letter %d was not drawn", i); break; }
+        t[n++] = (after - before) * 1000.0 / 60.15;
     }
     if (n) show_times(with_lines ? "from a key to its letter on the Mac SE, while lines come in" :
                       "from a key to its letter on the Mac SE, while nobody writes", t, n);
