@@ -1,306 +1,61 @@
-#!/bin/bash
-# csend Development Environment Setup (Full-Chain Bootstrap)
+#!/usr/bin/env bash
+# Builds csend for this machine and, if Retro68 is there, for the classic Mac.
 #
-# csend sits at the top of the dependency chain:
-#   Retro68 (toolchain) -> clog (logging) -> peertalk (networking) -> csend (chat app)
+#   ./setup.sh
 #
-# This script checks all dependencies and offers to clone/build any missing ones.
-# Works on Ubuntu 24/25 and macOS with Homebrew.
+# Nothing is installed. What is missing is named. The Mac programs need the
+# Retro68 toolchain; RETRO68 names its folder (~/Retro68-build/toolchain
+# without it). clog and PeerTalk come from GitHub at the versions that
+# CMakeLists.txt names. CLOG_DIR and PEERTALK_DIR put folders of your own in
+# their place, and then this script says so.
+set -euo pipefail
+cd "$(dirname "$0")"
+toolchain="${RETRO68:-${RETRO68_TOOLCHAIN:-$HOME/Retro68-build/toolchain}}"
 
-set -e
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-RETRO68_TOOLCHAIN="${RETRO68_TOOLCHAIN:-$HOME/Retro68-build/toolchain}"
-RETRO68_SRC="${RETRO68_SRC:-$HOME/Retro68}"
-CLOG_DIR="${CLOG_DIR:-$HOME/clog}"
-PEERTALK_DIR="${PEERTALK_DIR:-$HOME/peertalk}"
-
-echo "csend Development Setup (Full-Chain Bootstrap)"
-echo "==============================================="
-echo ""
-
-# ── Helpers ──────────────────────────────────────────────────────
-
-check_tool() {
-    if command -v "$1" &>/dev/null; then
-        echo "  [ok] $1 ($(command -v "$1"))"
-        return 0
-    else
-        echo "  [!!] $1 not found"
-        return 1
-    fi
-}
-
-ensure_bashrc_export() {
-    local var_name="$1" var_value="$2"
-    if ! grep -q "export ${var_name}=" "$HOME/.bashrc" 2>/dev/null; then
-        echo "" >> "$HOME/.bashrc"
-        echo "# Added by csend/setup.sh" >> "$HOME/.bashrc"
-        echo "export ${var_name}=\"${var_value}\"" >> "$HOME/.bashrc"
-        echo "  [ok] Added ${var_name} to ~/.bashrc"
-    else
-        echo "  [ok] ${var_name} already in ~/.bashrc"
-    fi
-}
-
-install_packages() {
-    if command -v apt-get &>/dev/null; then
-        sudo apt-get update
-        sudo apt-get install -y "$@"
-    elif command -v brew &>/dev/null; then
-        brew install "$@"
-    else
-        echo "  [!!] No supported package manager found (need apt or brew)"
-        exit 1
-    fi
-}
-
-ask_yes_no() {
-    local prompt="$1"
-    local response
-    read -rp "$prompt [y/N] " response
-    [[ "$response" =~ ^[Yy]$ ]]
-}
-
-# ── Check core prerequisites ────────────────────────────────────
-
-echo "Checking prerequisites..."
-MISSING=0
-check_tool gcc || MISSING=1
-check_tool cmake || MISSING=1
-check_tool make || MISSING=1
-check_tool git || MISSING=1
-
-if [ "$MISSING" -eq 1 ]; then
-    echo ""
-    if ask_yes_no "Install missing build tools?"; then
-        if command -v apt-get &>/dev/null; then
-            install_packages build-essential cmake git
-        elif command -v brew &>/dev/null; then
-            install_packages gcc cmake git make
-        fi
-    else
-        echo "Cannot continue without build tools."
-        exit 1
-    fi
-fi
-
-# ── Check/setup Retro68 ─────────────────────────────────────────
-
-echo ""
-echo "Checking Retro68 cross-compiler..."
-if [ -x "$RETRO68_TOOLCHAIN/bin/m68k-apple-macos-gcc" ]; then
-    echo "  [ok] m68k-apple-macos-gcc"
-elif [ -d "$RETRO68_SRC" ] && [ ! -x "$RETRO68_TOOLCHAIN/bin/m68k-apple-macos-gcc" ]; then
-    echo "  [--] Retro68 source found but not built"
-    if ask_yes_no "Build Retro68 toolchain? (takes 1-2 hours)"; then
-        echo "  Installing Retro68 build prerequisites..."
-        if command -v apt-get &>/dev/null; then
-            install_packages build-essential cmake git unzip \
-                libgmp-dev libmpfr-dev libmpc-dev libboost-all-dev \
-                bison flex texinfo ruby
-        elif command -v brew &>/dev/null; then
-            install_packages cmake gmp mpfr libmpc boost bison flex texinfo ruby
-        fi
-
-        echo "  Initializing submodules..."
-        (cd "$RETRO68_SRC" && git submodule update --init --recursive)
-
-        echo "  Building toolchain..."
-        mkdir -p "$HOME/Retro68-build"
-        (cd "$HOME/Retro68-build" && "$RETRO68_SRC/build-toolchain.bash")
-
-        ensure_bashrc_export "RETRO68_TOOLCHAIN" "$RETRO68_TOOLCHAIN"
-        ensure_bashrc_export "RETRO68_SRC" "$RETRO68_SRC"
-        ensure_bashrc_export "PATH" "\$RETRO68_TOOLCHAIN/bin:\$PATH"
-    else
-        echo "  [--] Skipping Retro68 build (cross-compilation unavailable)"
-    fi
-else
-    echo "  [--] Retro68 not found"
-    if ask_yes_no "Clone and build Retro68? (takes 1-2 hours)"; then
-        echo "  Installing Retro68 build prerequisites..."
-        if command -v apt-get &>/dev/null; then
-            install_packages build-essential cmake git unzip \
-                libgmp-dev libmpfr-dev libmpc-dev libboost-all-dev \
-                bison flex texinfo ruby
-        elif command -v brew &>/dev/null; then
-            install_packages cmake gmp mpfr libmpc boost bison flex texinfo ruby
-        fi
-
-        echo "  Cloning Retro68..."
-        git clone https://github.com/matthewdeaves/Retro68.git "$RETRO68_SRC"
-        (cd "$RETRO68_SRC" && git submodule update --init --recursive)
-
-        echo "  Building toolchain..."
-        mkdir -p "$HOME/Retro68-build"
-        (cd "$HOME/Retro68-build" && "$RETRO68_SRC/build-toolchain.bash")
-
-        ensure_bashrc_export "RETRO68_TOOLCHAIN" "$RETRO68_TOOLCHAIN"
-        ensure_bashrc_export "RETRO68_SRC" "$RETRO68_SRC"
-    else
-        echo "  [--] Skipping Retro68 (cross-compilation unavailable)"
-    fi
-fi
-
-if [ -x "$RETRO68_TOOLCHAIN/bin/powerpc-apple-macos-gcc" ]; then
-    echo "  [ok] powerpc-apple-macos-gcc"
-else
-    echo "  [--] powerpc-apple-macos-gcc not found (PPC builds unavailable)"
-fi
-
-# ── Check/setup clog ────────────────────────────────────────────
-
-echo ""
-echo "Checking clog library..."
-if [ -f "$CLOG_DIR/build/libclog.a" ]; then
-    echo "  [ok] libclog.a found at $CLOG_DIR/build/libclog.a"
-elif [ -f "$CLOG_DIR/setup.sh" ]; then
-    echo "  [--] clog source found but not built. Running clog/setup.sh..."
-    (cd "$CLOG_DIR" && bash setup.sh)
-elif [ -f "$CLOG_DIR/CMakeLists.txt" ]; then
-    echo "  [--] clog source found but not built. Building..."
-    mkdir -p "$CLOG_DIR/build"
-    (cd "$CLOG_DIR/build" && cmake .. && make)
-    if [ -f "$CLOG_DIR/build/libclog.a" ]; then
-        echo "  [ok] clog built successfully"
-    else
-        echo "  [!!] clog build failed"
-        exit 1
-    fi
-else
-    echo "  [!!] clog not found at $CLOG_DIR"
-    if ask_yes_no "Clone and build clog?"; then
-        git clone https://github.com/matthewdeaves/clog.git "$CLOG_DIR"
-        if [ -f "$CLOG_DIR/setup.sh" ]; then
-            (cd "$CLOG_DIR" && bash setup.sh)
-        else
-            mkdir -p "$CLOG_DIR/build"
-            (cd "$CLOG_DIR/build" && cmake .. && make)
-        fi
-    else
-        echo "  [!!] Cannot continue without clog"
-        exit 1
-    fi
-fi
-
-# ── Check/setup peertalk ────────────────────────────────────────
-
-echo ""
-echo "Checking peertalk SDK..."
-if [ -f "$PEERTALK_DIR/include/peertalk.h" ]; then
-    echo "  [ok] peertalk source found at $PEERTALK_DIR"
-else
-    echo "  [!!] peertalk not found at $PEERTALK_DIR"
-    if ask_yes_no "Clone peertalk?"; then
-        git clone https://github.com/matthewdeaves/peertalk.git "$PEERTALK_DIR"
-        if [ -f "$PEERTALK_DIR/setup.sh" ]; then
-            (cd "$PEERTALK_DIR" && bash setup.sh)
-        fi
-    else
-        echo "  [!!] Cannot continue without peertalk"
-        exit 1
-    fi
-fi
-
-# ── Check MPW Interfaces ────────────────────────────────────────
-
-echo ""
-echo "Checking MPW Interfaces..."
-MPW_CINCLUDES="$RETRO68_SRC/InterfacesAndLibraries/MPW_Interfaces/Interfaces&Libraries/Interfaces/CIncludes"
-MPW_ZIP="$RETRO68_SRC/resources/MPW_Interfaces.zip"
-
-if [ -f "$MPW_CINCLUDES/MacTCP.h" ] && [ -f "$MPW_CINCLUDES/OpenTransport.h" ]; then
-    echo "  [ok] MacTCP.h and OpenTransport.h found"
-elif [ -f "$MPW_ZIP" ]; then
-    echo "  [--] Extracting MPW Interfaces from Retro68..."
-    mkdir -p "$RETRO68_SRC/InterfacesAndLibraries"
-    unzip -o "$MPW_ZIP" -d "$RETRO68_SRC/InterfacesAndLibraries/"
-    echo "  [ok] MPW Interfaces extracted"
-else
-    echo "  [--] MPW Interfaces not available (cross-compilation may fail)"
-fi
-
-# ── Register environment variables ──────────────────────────────
-
-echo ""
-echo "Checking environment..."
-ensure_bashrc_export "CSEND_DIR" "$SCRIPT_DIR"
-ensure_bashrc_export "CLOG_DIR" "$CLOG_DIR"
-ensure_bashrc_export "PEERTALK_DIR" "$PEERTALK_DIR"
-if [ -x "$RETRO68_TOOLCHAIN/bin/m68k-apple-macos-gcc" ]; then
-    ensure_bashrc_export "RETRO68_TOOLCHAIN" "$RETRO68_TOOLCHAIN"
-    ensure_bashrc_export "RETRO68_SRC" "$RETRO68_SRC"
-fi
-
-export CLOG_DIR PEERTALK_DIR CSEND_DIR="$SCRIPT_DIR"
-
-# ── Build csend targets ─────────────────────────────────────────
-
-echo ""
-echo "Building csend POSIX target..."
-mkdir -p "$SCRIPT_DIR/build"
-if (cd "$SCRIPT_DIR/build" && cmake .. -DCLOG_DIR="$CLOG_DIR" -DPEERTALK_DIR="$PEERTALK_DIR" && make) 2>&1; then
-    echo "  [ok] POSIX build succeeded"
-else
-    echo "  [!!] POSIX build failed"
+missing=()
+for tool in cc cmake git; do
+    command -v "$tool" >/dev/null || missing+=("$tool")
+done
+if [ ${#missing[@]} -gt 0 ]; then
+    echo "These programs are missing: ${missing[*]}. Install them and start again." >&2
     exit 1
 fi
 
-# Cross-compile targets (optional)
-if [ -x "$RETRO68_TOOLCHAIN/bin/m68k-apple-macos-gcc" ]; then
-    echo ""
-    echo "Building csend 68k MacTCP target..."
-    M68K_TOOLCHAIN="$RETRO68_TOOLCHAIN/m68k-apple-macos/cmake/retro68.toolchain.cmake"
-    mkdir -p "$SCRIPT_DIR/build-68k"
-    if (cd "$SCRIPT_DIR/build-68k" && cmake .. \
-        -DCMAKE_TOOLCHAIN_FILE="$M68K_TOOLCHAIN" \
-        -DPT_PLATFORM=MACTCP \
-        -DCLOG_DIR="$CLOG_DIR" -DCLOG_LIB_DIR="$CLOG_DIR/build-m68k" \
-        -DPEERTALK_DIR="$PEERTALK_DIR" && make) 2>&1; then
-        echo "  [ok] 68k MacTCP build succeeded"
+for library in CLOG_DIR:clog PEERTALK_DIR:peertalk; do
+    folder="${library%%:*}"
+    name="${library##*:}"
+    pinned=$(sed -n "s/^csend_library($name \\([^ ]*\\) .*/\\1/p" CMakeLists.txt)
+    if [ -n "${!folder:-}" ]; then
+        echo "$name: NOT the named version $pinned, but the folder ${!folder}, as $folder is set."
     else
-        echo "  [!!] 68k MacTCP build failed"
+        echo "$name: version $pinned from GitHub."
     fi
+done
+
+build() {   # FOLDER NAME [CMAKE ARGUMENT...]
+    local folder=$1 name=$2
+    shift 2
+    echo "Building $name in $folder/"
+    cmake -B "$folder" "$@" >/dev/null
+    cmake --build "$folder" >/dev/null
+}
+
+build build "the terminal program"
+ctest --test-dir build --output-on-failure
+
+mac() {     # FOLDER NAME PROCESSOR-FOLDER TOOLCHAIN-FILE PLATFORM
+    build "$1" "$2" -DCMAKE_TOOLCHAIN_FILE="$toolchain/$3/cmake/$4" -DPT_PLATFORM="$5"
+}
+if [ -d "$toolchain/m68k-apple-macos" ]; then
+    mac build-68k "csend for 68000 and up, MacTCP" m68k-apple-macos retro68.toolchain.cmake MACTCP
+    mac build-68k-ot "csend for 68030 and up, Open Transport" m68k-apple-macos retro68.toolchain.cmake OT
 fi
-
-if [ -x "$RETRO68_TOOLCHAIN/bin/powerpc-apple-macos-gcc" ]; then
-    echo ""
-    echo "Building csend PPC OT target..."
-    PPC_TOOLCHAIN="$RETRO68_TOOLCHAIN/powerpc-apple-macos/cmake/retroppc.toolchain.cmake"
-    mkdir -p "$SCRIPT_DIR/build-ppc-ot"
-    if (cd "$SCRIPT_DIR/build-ppc-ot" && cmake .. \
-        -DCMAKE_TOOLCHAIN_FILE="$PPC_TOOLCHAIN" \
-        -DPT_PLATFORM=OT \
-        -DCLOG_DIR="$CLOG_DIR" -DCLOG_LIB_DIR="$CLOG_DIR/build-ppc" \
-        -DPEERTALK_DIR="$PEERTALK_DIR" && make) 2>&1; then
-        echo "  [ok] PPC OT build succeeded"
-    else
-        echo "  [!!] PPC OT build failed"
-    fi
+if [ -d "$toolchain/powerpc-apple-macos" ]; then
+    mac build-ppc-mactcp "csend for Power Macs, MacTCP" powerpc-apple-macos retroppc.toolchain.cmake MACTCP
+    mac build-ppc-ot "csend for Power Macs, Open Transport" powerpc-apple-macos retroppc.toolchain.cmake OT
 fi
-
-# ── Summary ─────────────────────────────────────────────────────
-
-echo ""
-echo "==============================================="
-echo "Setup complete!"
-echo ""
-echo "  Dependency chain:"
-echo "    Retro68:   $RETRO68_TOOLCHAIN"
-echo "    clog:      $CLOG_DIR"
-echo "    peertalk:  $PEERTALK_DIR"
-echo "    csend:     $SCRIPT_DIR"
-echo ""
-echo "  Builds:"
-[ -f "$SCRIPT_DIR/build/csend-posix" ] && \
-echo "    POSIX:     $SCRIPT_DIR/build/csend-posix"
-[ -d "$SCRIPT_DIR/build-68k" ] && \
-echo "    68k:       $SCRIPT_DIR/build-68k/"
-[ -d "$SCRIPT_DIR/build-ppc-ot" ] && \
-echo "    PPC OT:    $SCRIPT_DIR/build-ppc-ot/"
-echo ""
-echo "Run 'source ~/.bashrc' to pick up env vars in this shell."
-echo ""
-echo "Usage: ./build/csend-posix <username>"
-echo ""
+if [ ! -d "$toolchain" ]; then
+    echo "No Retro68 in $toolchain, so no Mac programs were built."
+    echo "It is at https://github.com/matthewdeaves/Retro68."
+fi
+echo "Done. Start csend with: ./build/csend-posix YOUR-NAME"
