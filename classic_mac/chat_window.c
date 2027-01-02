@@ -477,6 +477,9 @@ ChatWindowPace ChatWindowWork(void)
 
     if (!more) {
         chat_poll(TickCount() * 50 / 3);
+#ifdef CSEND_PART
+        part_looked(TickCount() * 50 / 3);
+#endif
         if (sPeopleChanged)
             ShowPeople();
         more = sTalk.pendingSize > 0;

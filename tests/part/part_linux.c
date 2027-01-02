@@ -1,7 +1,8 @@
 /*
  * part_linux.c -- a Linux machine plays its part (part.h).
  *
- *   csend-part NAME OTHERS        the report goes to the standard output
+ *   csend-part NAME OTHERS [gentle]      the report goes to the standard
+ *                                       output, PeerTalk's log to the file $CSEND_LOG
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,6 +10,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "clog.h"
 #include "part.h"
 
 static unsigned long now_ms(void)
@@ -43,11 +45,15 @@ int main(int argc, char **argv)
     unsigned long           began;
     PT_Status               status;
 
-    if (argc != 3) {
-        fprintf(stderr, "usage: %s NAME OTHERS\n", argv[0]);
+    if (argc < 3) {
+        fprintf(stderr, "usage: %s NAME OTHERS [gentle]\n", argv[0]);
         return 2;
     }
-    part_start(&host, atoi(argv[2]), (unsigned long)getpid() % 1000 + 1);
+    if (getenv("CSEND_LOG")) {
+        clog_set_file(getenv("CSEND_LOG"));
+        clog_init("csend", CLOG_LVL_INFO);
+    }
+    part_start(&host, atoi(argv[2]), argc > 3, (unsigned long)getpid() % 1000 + 1);
     status = chat_start(argv[1], (unsigned long)time(NULL) ^ ((unsigned long)getpid() << 16),
                         &screen);
     if (status != PT_OK) {
@@ -57,6 +63,7 @@ int main(int argc, char **argv)
     while (part_turn(now_ms())) {
         usleep(5000);
         chat_poll(now_ms());
+        part_looked(now_ms());
     }
     for (began = now_ms(); chat_waiting() && now_ms() - began < 5000; usleep(5000))
         chat_poll(now_ms());

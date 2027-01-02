@@ -87,13 +87,14 @@ else()
     # A lab build that plays its part by itself and reports: how many others it
     # waits for (tests/part/part.h). 0: no such build
     set(CSEND_PART 0 CACHE STRING "Others to wait for, 0 for a normal build")
+    option(CSEND_PART_GENTLE "The lab build asks little of the machines" OFF)
     if(CSEND_PART)
         target_sources(csend-mac PRIVATE tests/part/part.c tests/part/part_mac.c)
         target_include_directories(csend-mac PRIVATE tests/part)
         set(PART_COMMIT "unknown" CACHE STRING "The commit it is built from, for its report")
         string(REGEX MATCH "powerpc|m68k" PART_CPU "${CMAKE_C_COMPILER}")
         target_compile_definitions(csend-mac PRIVATE CSEND_PART CSEND_SILENT
-            PART_OTHERS=${CSEND_PART} PART_COMMIT="${PART_COMMIT}"
+            PART_OTHERS=${CSEND_PART} PART_GENTLE=$<BOOL:${CSEND_PART_GENTLE}> PART_COMMIT="${PART_COMMIT}"
             PART_KIND="${PART_CPU} ${PT_PLATFORM}")
     endif()
     target_link_libraries(csend-mac PRIVATE peertalk clog)

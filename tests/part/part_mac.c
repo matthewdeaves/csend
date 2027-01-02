@@ -118,7 +118,7 @@ void PartBegin(void)
     FSDelete("\pcsend Report", 0);
     Create("\pcsend Report", 0, 'ttxt', 'TEXT');
     GetDateTime(&seconds);
-    part_start(&host, PART_OTHERS, 1000 + (seconds & 0xFFFFF) * 64 + (TickCount() & 63));
+    part_start(&host, PART_OTHERS, PART_GENTLE, 1000 + (seconds & 0xFFFFF) * 64 + (TickCount() & 63));
     PartReport("-- csend " PART_COMMIT " on " PART_KIND);
 }
 

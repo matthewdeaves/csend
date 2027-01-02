@@ -23,11 +23,12 @@ typedef struct {
     void      (*type)(int on);              /* keys come by themselves */
 } PartHost;
 
-/* `others`: go on as soon as so many are here. */
-void part_start(const PartHost *host, int others, unsigned long id);
+/* `others`: go on as soon as so many are here. All have to be gentle, or none. */
+void part_start(const PartHost *host, int others, int gentle, unsigned long id);
 void part_line(int from, int only_you, const char *text, size_t len);
 void part_notice(const char *sentence);
 void part_key(unsigned long ms);            /* a typed letter was drawn after */
+void part_looked(unsigned long ms);          /* PT_Poll was called */
 int  part_turn(unsigned long now);          /* 0: played to the end, quit */
 
 #endif
