@@ -850,7 +850,7 @@ static const char *mac(const char *command, const char *rest) { return answer(as
    has ended, or nothing. */
 static int gave_up(const char *reply)
 {
-    return !*reply || strstr(reply, "TIMEOUT") || strstr(reply, "powered off");
+    return !*reply || strstr(reply, "TIMEOUT") || strstr(reply, "powered off") || strstr(reply, "Error");
 }
 
 /* Ticks, out of "$0000016A: 0012 3456" */
@@ -872,7 +872,11 @@ static void mac_quiet(double ms)
     do quiet(5); while (mac_now() < until);
 }
 
-/* Sends `text`; from then until the Mac draws `sign`: ms of the Mac, or -1 */
+static void mac_until(double when) { while (mac_now() < when) quiet(5); }
+
+/* Sends `text`; from then until the Mac draws `sign`: ms of the Mac, or -1. The
+   window has to be full (fill_window): TextEdit draws a line that it puts into a
+   half empty one too early, before it can be seen. */
 static double drawn_after(Chat *a, const char *text, const char *sign, int seconds)
 {
     char wait[64];
@@ -889,6 +893,13 @@ static double drawn_after(Chat *a, const char *text, const char *sign, int secon
     return drawn - sent;
 }
 
+static void fill_window(Chat *a)
+{
+    int i;
+    for (i = 0; i < 20; i++) { tell(a, "a line to fill the window"); mac_quiet(200); }
+    mac_quiet(1500);
+}
+
 /* The Mac shows a line: from our Return to its being drawn */
 static void check_to_mac(void)
 {
@@ -896,6 +907,7 @@ static void check_to_mac(void)
     int i, n = 0;
     Chat *a = start("Linux");
     meet(1);
+    fill_window(a);
     for (i = 0; i < 50; i++) {
         char text[32];
         quiet(170 + i % 11 * 23);
@@ -963,18 +975,45 @@ static void check_from_mac(void)
     show_times("from Return on the Mac SE to Linux", t, n);
 }
 
-/* A letter typed while lines come in: from the key to its being drawn */
+/* The same for the first line after a silence, when the Mac looks less often */
+static void check_to_mac_quiet(void)
+{
+    double t[12];
+    int i, n = 0;
+    Chat *a = start("Linux");
+    meet(1);
+    fill_window(a);
+    for (i = 0; i < 12; i++) {
+        char text[32];
+        mac_quiet(11000 + i % 11 * 93);
+        snprintf(text, sizeof(text), "zs%dq", i);
+        t[n] = drawn_after(a, text, text, 8);
+        if (t[n] < 0) { fault("line %d not drawn within 8 s", i); break; }
+        n++;
+    }
+    show_times("the first line after 11 s of silence, from Return on Linux to drawn on the Mac SE", t, n);
+}
+
+/* A letter typed while lines come in: from the key to its being drawn. Many of
+   them, as it is the longest that counts. */
+#define LETTERS     200
+#define LETTER_MS   100
 static void type_letters(Chat *a, int with_lines)
 {
     static const char letters[] = "qxzvkj";
-    double t[60];
-    int i, n = 0;
-    for (i = 0; i < 60; i++) {
+    double t[LETTERS];
+    double last = mac_now();
+    int i, n = 0, late = 0;
+    for (i = 0; i < LETTERS; i++) {
         char key[16], wait[32];
         unsigned before = 0, after = 0;     /* by the Mac's own clock, in ticks */
         int s[4];
-        if (with_lines && i % 3 == 0) tell(a, "one more line to read");
-        quiet(40 + i % 7 * 20);
+        if (i % 6 == 0) mac("type", " ");        /* words, and a new message now and then */
+        if (i % 90 == 89) { mac("raw", "key cmd-a"); quiet(200); mac("raw", "key cmd-x"); quiet(300); }
+        mac_until(last + 40 + i % 11 * 15);     /* a line comes at any moment between two letters */
+        if (with_lines && i % 2 == 0) tell(a, "one more line to read");
+        mac_until(last + 190 + i % 3 * 10);     /* five letters a second */
+        last = mac_now();
         snprintf(key, sizeof(key), "key %c", letters[i % 6]);
         snprintf(wait, sizeof(wait), "wait text \"%c\" 3s", letters[i % 6]);
         mac("raw", "clear");
@@ -987,9 +1026,12 @@ static void type_letters(Chat *a, int with_lines)
         if (!gave_up(answer(s[2]))) after = ticks_in(answer(s[3]));
         if (!after) { fault("letter %d was not drawn", i); break; }
         t[n++] = (after - before) * 1000.0 / 60.15;
+        late += t[n - 1] > LETTER_MS;
+        if (t[n - 1] > LETTER_MS) printf("  letter %d, number %d of its message: %.0f ms\n", i, (i + 1) % 90, t[n - 1]);
     }
     if (n) show_times(with_lines ? "from a key to its letter on the Mac SE, while lines come in" :
                       "from a key to its letter on the Mac SE, while nobody writes", t, n);
+    if (late) fault("%d of %d letters came later than after %d ms", late, n, LETTER_MS);
 }
 
 static void check_mac_typing(void)
@@ -998,6 +1040,39 @@ static void check_mac_typing(void)
     meet(1);
     type_letters(a, 0);
     type_letters(a, 1);
+}
+
+/* Ten lines come at once and a key is pressed while they are being drawn: the
+   letter waits for a piece of that work, not for all of it */
+static void check_mac_order(void)
+{
+    enum { TIMES = 20 };
+    Chat  *a = start("Linux");
+    double t[TIMES];
+    char   text[40];
+    int    i, k, n = 0, late = 0;
+    meet(1);
+    for (k = 0; k < TIMES; k++) {
+        unsigned before = 0, after = 0;
+        int s[5];
+        s[0] = ask_mac("raw", "wait text \"zfirstz\" 10s");
+        s[1] = ask_mac("raw", "x/2w 0x16A");
+        s[2] = ask_mac("raw", "key q");
+        s[3] = ask_mac("raw", "wait text \"q\" 5s");
+        s[4] = ask_mac("raw", "x/2w 0x16A");
+        tell(a, "zfirstz");
+        for (i = 0; i < 9; i++) { snprintf(text, sizeof(text), "line %d of many", i); tell(a, text); }
+        if (gave_up(answer(s[0]))) { fault("no line is drawn"); return; }
+        before = ticks_in(answer(s[1]));
+        answer(s[2]);
+        if (!gave_up(answer(s[3]))) after = ticks_in(answer(s[4]));
+        if (!after) { fault("the letter was not drawn"); return; }
+        t[n++] = (after - before) * 1000.0 / 60.15;
+        late += t[n - 1] > LETTER_MS;
+        mac_quiet(2500);
+    }
+    show_times("from a key, pressed while ten lines are being drawn, to its letter", t, n);
+    if (late) fault("%d of %d letters came later than after %d ms", late, n, LETTER_MS);
 }
 
 /* While the Save dialog stands on the Mac, the others hear that their lines
@@ -1009,6 +1084,7 @@ static void check_mac_save(void)
     double ms;
 
     meet(1);
+    fill_window(a);
     opened[0] = ask_mac("raw", "key cmd-s");
     opened[1] = ask_mac("raw", "wait text \"Save\" 10s");
     answer(opened[0]);
@@ -1130,16 +1206,15 @@ static unsigned long_at(unsigned address)
    much of the program's heap is free (ApplZone, zcbFree) */
 static void check_mac_evening(void)
 {
+    /* A full text loses a quarter at a time, so free memory goes up and down by
+       7500 bytes: the most that is free in a round is what has to stay. */
     enum { ROUNDS = 6, LINES = 500 };
-    unsigned room[ROUNDS + 1];
+    unsigned room[ROUNDS + 1] = {0}, least = 0, now;
     char text[120];
     int i, k;
     Chat *a = start("Linux");
     meet(1);
-    for (k = 0; k <= ROUNDS; k++) {
-        room[k] = long_at(long_at(0x2AA) + 12);
-        printf("free in the Mac's heap after %d lines and %d visits: %u bytes\n", k * LINES, k * 2, room[k]);
-        if (k == ROUNDS) break;
+    for (k = 1; k <= ROUNDS; k++) {
         for (i = 0; i < 2; i++) {
             Chat *b = start("Visitor");
             quiet(8000);
@@ -1148,13 +1223,17 @@ static void check_mac_evening(void)
             end_last();
         }
         for (i = 0; i < LINES; i++) {
-            snprintf(text, sizeof(text), "%d: what people write to each other on an evening", k * LINES + i);
+            snprintf(text, sizeof(text), "%d: what people write to each other on an evening", (k - 1) * LINES + i);
             tell(a, text);
             mac_quiet(200);
+            now = long_at(long_at(0x2AA) + 12);
+            if (now > room[k]) room[k] = now;
+            if (i == 0 || now < least) least = now;
         }
         quiet(5000);
+        printf("free in the Mac's heap up to line %d and visit %d: %u to %u bytes\n", k * LINES, k * 2, least, room[k]);
     }
-    if (room[ROUNDS] + 2048 < room[2]) fault("free memory falls: %u bytes less", room[2] - room[ROUNDS]);
+    if (room[ROUNDS] + 1024 < room[2]) fault("free memory falls: %u bytes less", room[2] - room[ROUNDS]);
     if (drawn_after(a, "zzeveningq", "zzeveningq", 15) < 0) fault("no line is drawn any more");
 }
 
@@ -1175,6 +1254,51 @@ static void mac_click(int x, int y)
     snprintf(line, sizeof(line), "click %d %d hold 100ms", x, y);
     mac("raw", line);
     quiet(200);
+}
+
+/* What csend draws in pieces and ahead of TextEdit is the same picture as the
+   whole window drawn anew, which an alert that is closed brings about. The caret
+   blinks, so the two are compared until they are equal */
+static void check_mac_redraw(void)
+{
+    static const char words[] = "then they told them to take the train to the town that they thought the "
+                                "teachers took, with averyveryveryveryveryveryveryveryveryveryveryveryverylongone in between ";
+    Chat *a = start("Linux");
+    size_t i;
+    int    k, same = 0;
+    meet(1);
+    for (k = 0; k < 3; k++) {
+        char key[2] = "", text[200], drawn[100];
+        for (i = 0; words[i]; i++) {
+            key[0] = words[i];
+            mac("type", key);
+            if (i % 25 == 24) { mac("raw", "key delete"); mac("type", key); }
+            if (i % 30 == 7) { snprintf(text, sizeof(text), "line %d.%d meanwhile", k, (int)i); tell(a, text); }
+        }
+        mac_quiet(3000);
+        mac("raw", "move 300 30"); mac_quiet(200); mac("raw", "move 250 20"); mac_quiet(500);
+        snprintf(text, sizeof(text), "drawn%d", k);
+        snprintf(drawn, sizeof(drawn), "%.99s", mac("shot", text));      /* answers where it is */
+        drawn[strcspn(drawn, "\n")] = '\0';
+        mac("raw", "mousedown 22 9");
+        quiet(1000);
+        mac("raw", "move 60 26");
+        quiet(1000);
+        mac("raw", "mouseup");
+        quiet(2000);
+        mac_key("return");
+        mac("raw", "move 300 30"); mac_quiet(200); mac("raw", "move 250 20"); mac_quiet(500);
+        mac_quiet(3000);
+        snprintf(text, sizeof(text), "redrawn%d", k);
+        mac("shot", text);
+        snprintf(text, sizeof(text), "wait screen \"%s\" 5s 100", drawn);
+        if (gave_up(mac("raw", text))) {
+            fault("what is on the screen after typing is not what is drawn anew, in round %d", k + 1);
+            return;
+        }
+        same++;
+    }
+    printf("the window after typing 160 signs with lines between them is the same as drawn anew: %d of 3 times\n", same);
 }
 
 /* What the Mac has in its field is sent, and has to arrive like this */
@@ -1391,11 +1515,11 @@ static const struct { const char *name; void (*run)(void); } checks[] = {
     { "cable", check_cable }, { "sleep", check_sleep }, { "leave", check_leave }, { "person", check_wrong_person },
     { "names", check_same_name }, { "accents", check_accents }, { "evening", check_evening },
     { "eight", check_eight }, { "frozen", check_frozen }, { "alone", check_alone },
-    { "to-mac", check_to_mac }, { "from-mac", check_from_mac }, { "mac-idle", check_mac_idle }, { "mac-full", check_mac_full },
+    { "to-mac", check_to_mac }, { "to-mac-quiet", check_to_mac_quiet }, { "from-mac", check_from_mac }, { "mac-idle", check_mac_idle }, { "mac-full", check_mac_full },
     { "mac-typing", check_mac_typing }, { "mac-save", check_mac_save }, { "mac-eight", check_mac_eight },
     { "mac-cable", check_mac_cable }, { "mac-evening", check_mac_evening },
     { "mac-edit", check_mac_edit }, { "mac-reading", check_mac_reading }, { "mac-quit", check_mac_quit },
-    { "mac-pictures", check_mac_pictures }, { "mac-first", check_mac_first }, { "mac-saved", check_mac_saved }, { "port", check_port },
+    { "mac-pictures", check_mac_pictures }, { "mac-order", check_mac_order }, { "mac-redraw", check_mac_redraw }, { "mac-first", check_mac_first }, { "mac-saved", check_mac_saved }, { "port", check_port },
 };
 
 /* A figure from the emulated Mac means something only if its clock kept up */
