@@ -167,18 +167,18 @@ static Boolean DropOldest(ScrollText *st, long least)
     return top > 0;
 }
 
-void ScrollTextShow(ScrollText *st)
+/* First piece of showing lines: put them into the text. Rows that TextEdit has
+   to move up are left for the second piece. */
+static void Insert(ScrollText *st)
 {
     Saved   saved;
     short   from = (*st->text)->selStart, to = (*st->text)->selEnd;
     long    size = st->pendingSize, least, length;
-    Boolean following = Top(st) >= LastTop(st), redraw = false;
+    Boolean following = st->catchingUp || Top(st) >= LastTop(st), redraw = false;
     short   rows;
     Boolean plain;
     Rect    nothing = { 0, 0, 0, 0 };
 
-    if (size == 0)
-        return;
     st->pendingSize = 0;
     rows = RowsFor(st, st->pending, size);
     least = Excess(st, size, rows);
@@ -208,14 +208,36 @@ void ScrollTextShow(ScrollText *st)
         SetTop(st, LastTop(st));
     End(&saved);
 
+    st->unread = !following;
+    st->catchingUp = following && !redraw && Top(st) < LastTop(st);
     Begin(st, &saved, false);
     if (redraw)
         DrawRows(st);
-    else if (following)
-        ScrollTo(st, LastTop(st));
-    st->unread = !following;
-    SetBar(st);
+    if (!st->catchingUp)
+        SetBar(st);
     End(&saved);
+}
+
+Boolean ScrollTextStep(ScrollText *st)
+{
+    Saved saved;
+
+    if (st->catchingUp) {
+        st->catchingUp = false;
+        Begin(st, &saved, false);
+        ScrollTo(st, LastTop(st));
+        SetBar(st);
+        End(&saved);
+    } else if (st->pendingSize)
+        Insert(st);
+    return st->catchingUp;
+}
+
+void ScrollTextShow(ScrollText *st)
+{
+    do
+        ScrollTextStep(st);
+    while (st->catchingUp || st->pendingSize);
 }
 
 void ScrollTextToEnd(ScrollText *st)
@@ -291,7 +313,10 @@ void ScrollTextResize(ScrollText *st, const Rect *frame)
     Saved   saved;
     Rect    text, bar;
     TEPtr   te;
-    Boolean following = Top(st) >= LastTop(st);
+    Boolean following;
+
+    ScrollTextShow(st);
+    following = Top(st) >= LastTop(st);
 
     st->frame = *frame;
     Places(st, &text, &bar);
@@ -363,6 +388,7 @@ void ScrollTextClick(ScrollText *st, Point where, Boolean extend)
     Saved saved;
     Rect  bar = (*st->bar)->contrlRect, view = (*st->text)->viewRect;
 
+    ScrollTextShow(st);
     Begin(st, &saved, false);
     if (PtInRect(where, &bar))
         ClickBar(st, where);

@@ -28,6 +28,7 @@ typedef struct {
     const char   *goneNote;     /* stands for the lines that went */
     Boolean       active;
     Boolean       unread;       /* lines came below while he read further up */
+    Boolean       catchingUp;   /* the last lines are in, but not in view yet */
     long          pendingSize;
     char          pending[SCROLL_TEXT_PENDING];
 } ScrollText;
@@ -40,6 +41,11 @@ void    ScrollTextDispose(ScrollText *st);
    come together are drawn once. */
 void    ScrollTextAdd(ScrollText *st, const char *text, long size);
 void    ScrollTextShow(ScrollText *st);
+
+/* The same in two pieces, for who has keys to answer meanwhile: true if the
+   second is left to do. Lines that came meanwhile are left for the next time. */
+Boolean ScrollTextStep(ScrollText *st);
+
 void    ScrollTextToEnd(ScrollText *st);        /* show, and go to the last row */
 
 void    ScrollTextDraw(ScrollText *st);                 /* in an update event */

@@ -24,9 +24,8 @@ enum { iUndo = 1, iCut = 3, iCopy, iPaste, iClear, iSelectAll };
 
 /* PeerTalk has no way to wake a program, so it has to be asked. These are
    ticks between two looks: while people talk, and when nobody has for a
-   while and other programs should have the Mac. */
-#define TALKING_SLEEP 2
-#define QUIET_SLEEP   10
+   while and other programs should have the Mac; none with work half done. */
+static const long sSleep[] = { 0, 2, 10 };     /* by ChatWindowPace */
 
 static Boolean sQuit, sInFront = true;
 
@@ -213,7 +212,7 @@ static void DoEvent(const EventRecord *event)
 int main(void)
 {
     EventRecord event;
-    Boolean     talking = true;
+    ChatWindowPace pace = kTalking;
 
     StartToolbox();
     StartLog();
@@ -227,11 +226,11 @@ int main(void)
     ChatWindowGoOnline();
 
     while (!sQuit) {
-        if (WaitNextEvent(everyEvent, &event, talking ? TALKING_SLEEP : QUIET_SLEEP, NULL))
+        if (WaitNextEvent(everyEvent, &event, sSleep[pace], NULL))
             DoEvent(&event);
         else if (sInFront)
             ChatWindowIdle();
-        talking = ChatWindowWork();
+        pace = ChatWindowWork();
     }
     ChatWindowClose();
     clog_shutdown();

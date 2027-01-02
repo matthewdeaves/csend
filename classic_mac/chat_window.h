@@ -20,9 +20,10 @@ void    ChatWindowClose(void);
 void    ChatWindowGoOnline(void);
 Boolean ChatWindowIsOnline(void);
 
-/* Let the chat do its work, and show what came of it. True while people are
-   talking, when it should be called more often. */
-Boolean ChatWindowWork(void);
+/* Let the chat do a piece of its work, and say how soon to call again: at once,
+   soon while people are talking, or later. */
+typedef enum { kBusy, kTalking, kQuiet } ChatWindowPace;
+ChatWindowPace ChatWindowWork(void);
 
 /* Lines are still on their way: give them a few seconds. False if the user
    would rather stay. */

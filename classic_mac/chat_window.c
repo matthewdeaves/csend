@@ -457,14 +457,24 @@ void ChatWindowGoOnline(void)
     ScrollTextShow(&sTalk);
 }
 
-Boolean ChatWindowWork(void)
+/* A line takes a Mac SE about 120 ms in all. In three pieces, with a look for
+   keys between them, a letter typed meanwhile does not wait for the whole. */
+ChatWindowPace ChatWindowWork(void)
 {
-    chat_poll(TickCount() * 50 / 3);
-    if (sPeopleChanged)
-        ShowPeople();
-    ScrollTextShow(&sTalk);
-    SetLabel();
-    return chat_waiting() || TickCount() - sTalked < TALK_TICKS;
+    static Boolean more = false;
+
+    if (!more) {
+        chat_poll(TickCount() * 50 / 3);
+        if (sPeopleChanged)
+            ShowPeople();
+        more = sTalk.pendingSize > 0;
+    } else {
+        more = ScrollTextStep(&sTalk);
+        SetLabel();
+    }
+    if (more)
+        return kBusy;
+    return chat_waiting() || TickCount() - sTalked < TALK_TICKS ? kTalking : kQuiet;
 }
 
 Boolean ChatWindowMayQuit(void)
@@ -539,10 +549,12 @@ void TellUser(const char *sentence)
 static OSErr SaveTalk(const SFReply *reply)
 {
     short  file;
-    long   size = (*sTalk.text)->teLength;
+    long   size;
     Handle text = (Handle)TEGetText(sTalk.text);
     OSErr  err, closed;
 
+    ScrollTextShow(&sTalk);         /* the last lines may wait to be drawn */
+    size = (*sTalk.text)->teLength;
     err = Create(reply->fName, reply->vRefNum, 'ttxt', 'TEXT');
     if (err != noErr && err != dupFNErr)
         return err;
