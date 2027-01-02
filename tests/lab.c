@@ -788,6 +788,22 @@ static void check_alone(void)
     said_since(a, a->lines - 1, 2);
 }
 
+/* Two csends on one machine: the second says what is wrong */
+static void check_port(void)
+{
+    Chat *a = start("Anna"), *b = &g_chat[g_chats++];
+    quiet(2000);
+    memset(b, 0, sizeof(*b));
+    b->number = g_chats - 1;
+    b->holder = a->holder;
+    run(b, "Bert");
+    b->holder = 0;
+    quiet(3000);
+    printf("csend is open twice; the second says:\n");
+    said_since(b, 0, 5);
+    if (!count(b, 0, "Is csend open twice?")) fault("it does not say what is wrong");
+}
+
 /* ------------------------------------------------------ beside a Mac SE */
 
 /* One command for the emulator: ask, then read the answer. The emulated Mac
@@ -1134,6 +1150,185 @@ static void check_mac_evening(void)
     if (drawn_after(a, "zzeveningq", "zzeveningq", 15) < 0) fault("no line is drawn any more");
 }
 
+/* Was this drawn on the Mac a short while ago? */
+static int mac_drew(const char *text) { return strstr(mac("raw", "info text"), text) != NULL; }
+
+static void mac_key(const char *key)
+{
+    char line[32];
+    snprintf(line, sizeof(line), "key %s", key);
+    mac("raw", line);
+    quiet(300);
+}
+
+static void mac_click(int x, int y)
+{
+    char line[48];
+    snprintf(line, sizeof(line), "click %d %d hold 100ms", x, y);
+    mac("raw", line);
+    quiet(200);
+}
+
+/* What the Mac has in its field is sent, and has to arrive like this */
+static void sends(Chat *a, const char *what, const char *text)
+{
+    int from = a->lines, at;
+    mac_key("return");
+    at = listen_for(a, from, text, 5000);
+    printf("%s: Linux gets \"%s\"\n", what, at < 0 ? "" : strstr(a->line[at].text, text));
+    if (at < 0 || strcmp(strstr(a->line[at].text, text), text) != 0) {
+        fault("%s: not \"%s\"", what, text);
+        said_since(a, from, 3);
+    }
+}
+
+/* Cut, copy, paste, undo, select all and the arrow keys */
+static void check_mac_edit(void)
+{
+    Chat *a = start("Linux");
+    meet(1);
+    mac("type", "one two");
+    mac_key("cmd-a"); mac_key("cmd-c"); mac_key("right"); mac_key("cmd-v");
+    sends(a, "copy and paste", "Mac: one twoone two");
+    mac("type", "three");
+    mac_key("cmd-a"); mac_key("cmd-x"); mac_key("cmd-v"); mac_key("cmd-v");
+    sends(a, "cut and paste twice", "Mac: threethree");
+    mac("type", "keep");
+    mac_key("cmd-a"); mac_key("cmd-x"); mac_key("cmd-z");
+    sends(a, "cut and undo", "Mac: keep");
+    mac("type", "ac");
+    mac_key("left");
+    mac("type", "b");
+    mac_key("right");
+    mac("type", "d");
+    sends(a, "arrow keys", "Mac: abcd");
+    mac("type", "first");
+    mac_key("cmd-a");
+    mac("type", "second");
+    sends(a, "typing over what is selected", "Mac: second");
+}
+
+/* Somebody reads further up while lines come: the text stays, and he is told */
+static void check_mac_reading(void)
+{
+    char text[32];
+    int i;
+    Chat *a = start("Linux");
+    meet(1);
+    for (i = 0; i < 40; i++) { snprintf(text, sizeof(text), "to read, line %d", i); tell(a, text); mac_quiet(150); }
+    quiet(2000);
+    for (i = 0; i < 6; i++) mac_click(493, 54);
+    mac("raw", "clear text");
+    for (i = 0; i < 5; i++) { tell(a, "zhiddenq"); mac_quiet(300); }
+    quiet(1500);
+    printf("further up in the text, five lines come: %s, %s\n",
+           mac_drew("zhiddenq") ? "the text moves" : "the text stays where it is",
+           mac_drew("New lines below") ? "\"New lines below\" appears" : "nothing says so");
+    if (mac_drew("zhiddenq") || !mac_drew("New lines below")) fault("reading further up is disturbed, or nobody is told");
+    mac("shot", "below");
+    for (i = 0; i < 20; i++) mac_click(493, 253);
+    if (!mac_drew("zhiddenq")) fault("the new lines cannot be reached");
+}
+
+/* A line, and Command-Q at once: the last check, the program ends */
+static void check_mac_quit(void)
+{
+    int at;
+    Chat *a;
+    quiet(25000);                       /* whoever an earlier check left behind is given up */
+    a = start("Linux");
+    meet(1);
+    mac("type", "zlastq");
+    answer(ask_mac("raw", "key return"));
+    answer(ask_mac("raw", "key cmd-q"));
+    at = listen_for(a, 0, "zlastq", 10000);
+    printf("Return and Command-Q right after it: the line %s\n", at < 0 ? "is lost" : "arrives");
+    if (at < 0) fault("the last line is lost");
+    if (listen_for(a, 0, "has left", 10000) < 0) fault("nobody hears that the Mac has left");
+}
+
+/* The window as a person sees it; csend has just been started on the Mac */
+static void check_mac_pictures(void)
+{
+    int i;
+    Chat *a, *b;
+    quiet(8000);
+    mac("shot", "alone");
+    a = start("Anna");
+    b = start("Bert");
+    meet(2);
+    tell(a, "Hello Mac! Is your sister there, too?");
+    quiet(600);
+    tell(b, "Caf\xC3\xA9 at four \xE2\x80\x94 \xE2\x80\x9Cno later\xE2\x80\x9D, says M\xC3\xBCller");
+    quiet(600);
+    mac("type", "I will come.");
+    mac_key("return");
+    quiet(1500);
+    mac("shot", "talk");
+    mac_click(40, 80);
+    mac("type", "only for you");
+    quiet(1000);
+    mac("shot", "private-before");
+    mac_key("return");
+    quiet(1500);
+    mac("shot", "private");
+    mac_click(40, 54);
+    mac("type", "fifteen letters");
+    for (i = 0; i < 7; i++) {           /* twice as much each time: the last does not fit */
+        mac_key("cmd-a"); mac_key("cmd-c"); mac_key("right");
+        if (i == 6) { quiet(1000); mac("shot", "limit"); }
+        mac_key("cmd-v");
+        quiet(1000);
+    }
+    mac("shot", "refused");
+    mac_key("return");
+    mac_key("cmd-a");
+    mac_key("delete");
+    mac_key("cmd-s");
+    quiet(2500);
+    mac("shot", "save");
+    mac_key("cmd-.");
+    mac("raw", "mousedown 22 9");
+    quiet(1000);
+    mac("raw", "move 60 26");
+    quiet(1000);
+    mac("raw", "mouseup");
+    quiet(2000);
+    mac("shot", "about");
+    mac_key("return");
+    (void)b;
+}
+
+/* csend has just been started: what it takes until a line is sent */
+static void check_mac_first(void)
+{
+    int at;
+    Chat *a = start("Linux");
+    meet(1);
+    mac("type", "zfirstq");
+    mac_key("return");
+    at = listen_for(a, 0, "zfirstq", 5000);
+    printf("actions: 1 start csend, 2 type a line, 3 press Return; the line %s\n", at < 0 ? "does not arrive" : "arrives");
+    if (at < 0) fault("no line arrives");
+}
+
+/* After mac-full: the top of the text says that older lines are gone, and the
+   talk is saved (the disk is looked at when the Mac is off) */
+static void check_mac_saved(void)
+{
+    int i;
+    start("Linux");
+    meet(1);
+    for (i = 0; i < 80 && !mac_drew("Older lines are gone"); i++) mac_click(493, 70);
+    printf("the oldest lines: %s\n", mac_drew("Older lines are gone") ? "a sentence at the top says that they are gone" : "nothing says so");
+    if (!mac_drew("Older lines are gone")) fault("old lines vanish without a word");
+    mac("shot", "older");
+    mac_key("cmd-s");
+    quiet(3000);
+    mac_key("return");
+    quiet(8000);
+}
+
 /* How much of the Mac's time is spent outside WaitNextEvent while nobody types.
    It is looked at 1000 times; it is waiting when the stack holds the address
    behind the WaitNextEvent trap. */
@@ -1188,6 +1383,8 @@ static const struct { const char *name; void (*run)(void); } checks[] = {
     { "to-mac", check_to_mac }, { "from-mac", check_from_mac }, { "mac-idle", check_mac_idle }, { "mac-full", check_mac_full },
     { "mac-typing", check_mac_typing }, { "mac-save", check_mac_save }, { "mac-eight", check_mac_eight },
     { "mac-cable", check_mac_cable }, { "mac-evening", check_mac_evening },
+    { "mac-edit", check_mac_edit }, { "mac-reading", check_mac_reading }, { "mac-quit", check_mac_quit },
+    { "mac-pictures", check_mac_pictures }, { "mac-first", check_mac_first }, { "mac-saved", check_mac_saved }, { "port", check_port },
 };
 
 /* A figure from the emulated Mac means something only if its clock kept up */
