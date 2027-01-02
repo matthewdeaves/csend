@@ -232,12 +232,20 @@ static Chat *start(const char *name)
     return c;
 }
 
+static int gone(const Chat *c, double ms);
+
+/* Asked first, so that it says goodbye and writes its log to the end */
 static void end_last(void)
 {
-    Chat *c = &g_chat[--g_chats];
+    Chat *c = &g_chat[g_chats - 1];
     int k;
-    kill(c->pid, SIGKILL);
-    waitpid(c->pid, NULL, 0);
+    kill(c->pid, SIGTERM);
+    kill(c->pid, SIGCONT);
+    if (!gone(c, 3000)) {
+        kill(c->pid, SIGKILL);
+        waitpid(c->pid, NULL, 0);
+    }
+    g_chats--;
     if (c->holder > 0) {
         kill(c->holder, SIGKILL);
         waitpid(c->holder, NULL, 0);
@@ -1319,7 +1327,10 @@ static void check_mac_saved(void)
     int i;
     start("Linux");
     meet(1);
-    for (i = 0; i < 80 && !mac_drew("Older lines are gone"); i++) mac_click(493, 70);
+    for (i = 0; i < 60 && !mac_drew("Older lines are gone"); i++) mac_click(493, 70);
+    /* the last rows with the arrow: the box of the bar is under the pointer now */
+    mac("raw", "click 493 54 hold 6000ms");
+    quiet(9000);
     printf("the oldest lines: %s\n", mac_drew("Older lines are gone") ? "a sentence at the top says that they are gone" : "nothing says so");
     if (!mac_drew("Older lines are gone")) fault("old lines vanish without a word");
     mac("shot", "older");
