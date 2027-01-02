@@ -9,6 +9,7 @@
 #include <Events.h>
 #include <Windows.h>
 
+#include "chat.h"
 #include "text_field.h"
 
 extern WindowPtr gChatWindow;
@@ -28,6 +29,9 @@ ChatWindowPace ChatWindowWork(void);
 /* Lines are still on their way: give them a few seconds. False if the user
    would rather stay. */
 Boolean ChatWindowMayQuit(void);
+
+/* Says a line of MacRoman, and shows it if the chat has taken it. */
+ChatResult ChatWindowSay(short to, const char *mac, short size);
 
 void    ChatWindowKey(char key);
 void    ChatWindowClick(const EventRecord *event);  /* in its content */

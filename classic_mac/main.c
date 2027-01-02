@@ -16,6 +16,9 @@
 
 #include "chat_window.h"
 #include "clog.h"
+#ifdef CSEND_PART       /* it plays by itself: tests/part/part.h */
+#include "part_mac.h"
+#endif
 
 enum { mApple = 128, mFile, mEdit };
 enum { iAbout = 1 };
@@ -187,6 +190,9 @@ static void DoEvent(const EventRecord *event)
     case keyDown:
     case autoKey:
         DoKey(event);
+#ifdef CSEND_PART
+        PartKeyDrawn(event);
+#endif
         break;
     case updateEvt:
         BeginUpdate(window);
@@ -223,6 +229,9 @@ int main(void)
     /* draw the window before the network holds the Mac for a second */
     while (WaitNextEvent(everyEvent, &event, 0, NULL))
         DoEvent(&event);
+#ifdef CSEND_PART
+    PartBegin();
+#endif
     ChatWindowGoOnline();
 
     while (!sQuit) {
@@ -231,6 +240,12 @@ int main(void)
         else if (sInFront)
             ChatWindowIdle();
         pace = ChatWindowWork();
+#ifdef CSEND_PART
+        if (!sQuit && (!ChatWindowIsOnline() || !PartTurn())) {
+            sQuit = ChatWindowMayQuit();
+            PartEnd();
+        }
+#endif
     }
     ChatWindowClose();
     clog_shutdown();

@@ -21,6 +21,9 @@
 #include "name_list.h"
 #include "scroll_text.h"
 #include "text.h"
+#ifdef CSEND_PART
+#include "part_mac.h"
+#endif
 
 #define kMessageAlert   128
 #define kWaitAlert      129
@@ -98,6 +101,9 @@ static void LineCame(int from, int only_you, const char *text, size_t size)
     WriteWord(only_you ? " (to you only): " : ": ");
     Write(text, size);
     EndLine();
+#ifdef CSEND_PART
+    part_line(from, only_you, text, size);
+#endif
 }
 
 static void Notice(const char *sentence)
@@ -105,6 +111,9 @@ static void Notice(const char *sentence)
     WriteWord("* ");
     WriteWord(sentence);
     EndLine();
+#ifdef CSEND_PART
+    part_notice(sentence);
+#endif
 }
 
 static void PeopleChanged(void)
@@ -183,6 +192,9 @@ static void Places(Rect *people, Rect *talk, Rect *field, Rect *send)
 
 static void OwnName(char *utf8)
 {
+#ifdef CSEND_PART
+    strcpy(utf8, PART_NAME);
+#else
     StringHandle owner = GetString(kChooserName);
     unsigned char mac[256];
     size_t        size = 0;
@@ -195,6 +207,7 @@ static void OwnName(char *utf8)
         BlockMoveData("Mac", mac, 3);
     }
     utf8[text_from_mac(mac, size, utf8, 31)] = '\0';
+#endif
 }
 
 Boolean ChatWindowOpen(void)
@@ -293,8 +306,7 @@ void ChatWindowGrow(Point where)
 
 /* --------------------------------------------------------------- writing */
 
-/* Says one line of the field. */
-static ChatResult SayLine(short to, const char *mac, short size)
+ChatResult ChatWindowSay(short to, const char *mac, short size)
 {
     static char utf8[CHAT_TEXT_MAX];
     size_t      got = text_from_mac((const unsigned char *)mac, (size_t)size, utf8, sizeof(utf8));
@@ -327,7 +339,7 @@ static void Send(void)
         while (end < size && text[end] != '\r')
             end++;
         if (end > at) {
-            ChatResult result = SayLine(to, text + at, end - at);
+            ChatResult result = ChatWindowSay(to, text + at, end - at);
 
             if (result != CHAT_OK) {
                 Notice(chat_result(result));
@@ -518,6 +530,17 @@ static pascal Boolean WhileSaving(DialogPtr dialog, EventRecord *event, short *i
     return false;
 }
 
+#ifdef CSEND_PART              /* nobody is there to answer */
+static short Ask(short alert, const unsigned char *sentence)
+{
+    char line[257];
+
+    BlockMoveData(sentence + 1, line, sentence[0]);
+    line[sentence[0]] = '\0';
+    PartReport(line);
+    return 2;
+}
+#else
 static pascal Boolean WhileAsking(DialogPtr dialog, EventRecord *event, short *item)
 {
     char key = (char)(event->message & charCodeMask);
@@ -539,6 +562,7 @@ static short Ask(short alert, const unsigned char *sentence)
     ParamText(sentence, "\p", "\p", "\p");
     return alert == kWaitAlert ? CautionAlert(alert, filter) : NoteAlert(alert, filter);
 }
+#endif
 
 void TellUser(const char *sentence)
 {

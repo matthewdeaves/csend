@@ -36,3 +36,9 @@ endforeach()
 add_test(NAME text COMMAND test_text)
 add_test(NAME chat COMMAND test_chat 500)
 add_test(NAME typing COMMAND test_input)
+
+# csend plays its part by itself, for machines nobody sits at
+add_executable(csend-part part/part_linux.c part/part.c ../shared/chat.c ../shared/text.c)
+target_include_directories(csend-part PRIVATE ../shared)
+target_link_libraries(csend-part PRIVATE peertalk clog)
+target_compile_options(csend-part PRIVATE ${WARNINGS})

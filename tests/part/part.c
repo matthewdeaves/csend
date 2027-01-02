@@ -1,0 +1,565 @@
+#include "part.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "text.h"
+
+#define MEET_MS     360000UL    /* then play with who is here */
+#define LATE_MS     120000UL    /* for the others to reach a stage */
+#define GRACE_MS    20000UL     /* to hear of everybody once another has begun */
+#define WHOLE_MS    1200000UL    /* whatever happens, quit after this */
+#define ASK_LINES   20          /* to each, one after the other */
+#define BURST_LINES 40
+#define TALK_LINES  60          /* one a second */
+#define FULL_LINES  300
+#define MANY        400         /* figures kept for one measurement */
+
+enum { MEET, FIRST_ASKS };      /* one stage for each player who asks; then: */
+enum { QUIET, BURST, TALK, SIGNS, FULL, LEAVE, LATER_STAGES };
+
+typedef struct {
+    int           plays, stage, rank, told_stage;
+    unsigned long id;
+    int           burst, talk, talk_wrong, full, signs, last, left;
+    char          kind[24];
+} Player;
+
+static struct {
+    const PartHost *host;
+    int             others, stage, began, waiting, fresh, my_rank, players;
+    unsigned long   id, now, start, since, next, first_full, last_full, begun_at;
+    int             said, asking, asked;
+    unsigned long   asked_at;
+    Player          player[CHAT_PEOPLE + 1];
+    unsigned short  ms[MANY];
+    int             count, unanswered, keys_on;
+    unsigned char   sent_signs[256];
+} g;
+
+static void report(const char *line)
+{
+    g.host->report(line);
+}
+
+/* --------------------------------------------------------------- figures */
+
+static int by_size(const void *a, const void *b)
+{
+    return (int)*(const unsigned short *)a - (int)*(const unsigned short *)b;
+}
+
+static void keep(unsigned long ms)
+{
+    if (g.count < MANY)
+        g.ms[g.count++] = (unsigned short)(ms < 65535UL ? ms : 65535UL);
+}
+
+static void report_times(const char *what)
+{
+    char line[160];
+
+    if (g.count == 0)
+        sprintf(line, "%.80s: none", what);
+    else {
+        qsort(g.ms, (size_t)g.count, sizeof(g.ms[0]), by_size);
+        sprintf(line, "%.80s: median %u ms, 9 of 10 within %u ms, longest %u ms, of %d", what,
+                (unsigned)g.ms[g.count / 2], (unsigned)g.ms[(g.count * 9 - 1) / 10],
+                (unsigned)g.ms[g.count - 1], g.count);
+    }
+    report(line);
+    g.count = 0;
+}
+
+static void report_memory(const char *when)
+{
+    char line[100];
+    long free_bytes = g.host->free_memory();
+
+    if (free_bytes >= 0) {
+        sprintf(line, "free memory %.50s: %ld KB", when, free_bytes / 1024);
+        report(line);
+    }
+}
+
+/* --------------------------------------------------------------- players */
+
+static const char *name_of(int i, char *text)
+{
+    sprintf(text, "number %d, %.23s", i, g.player[i].kind);
+    return text;
+}
+
+static void say_all(const char *text)
+{
+    g.host->say(CHAT_EVERYONE, text, strlen(text));
+}
+
+static void say_stage(void)
+{
+    char text[32];
+
+    sprintf(text, "#at %d", g.stage);
+    say_all(text);
+}
+
+static int is_here(int i)
+{
+    return g.player[i].plays && !g.player[i].left && chat_presence(i) == CHAT_HERE;
+}
+
+/* Everybody who was in MEET when it ended plays, ordered by his id. */
+static void choose_players(void)
+{
+    char line[160], name[100];
+    int  i, k;
+
+    g.my_rank = 0;
+    g.players = 1;
+    for (i = 1; i <= CHAT_PEOPLE; i++) {
+        Player *p = &g.player[i];
+
+        p->plays = chat_is_present(i) && p->id != 0;
+        if (!p->plays)
+            continue;
+        g.players++;
+        g.my_rank += p->id < g.id;
+        p->rank = p->id > g.id;
+        for (k = 1; k <= CHAT_PEOPLE; k++)
+            p->rank += chat_is_present(k) && g.player[k].id && g.player[k].id < p->id;
+        sprintf(line, "plays too: %s", name_of(i, name));
+        report(line);
+    }
+}
+
+static int all_have_reached(int stage)
+{
+    int i;
+
+    for (i = 1; i <= CHAT_PEOPLE; i++)
+        if (is_here(i) && g.player[i].stage < stage)
+            return 0;
+    return 1;
+}
+
+static int later(void)          /* which of the later stages this is */
+{
+    return g.stage - FIRST_ASKS - g.players;
+}
+
+/* ---------------------------------------------------------------- stages */
+
+static void end_stage(void)
+{
+    g.stage++;
+    g.waiting = 1;
+    g.since = g.now;
+    say_stage();
+}
+
+static void begin_stage(void)
+{
+    static const char *const title[] = { "nobody writes", "all write at once",
+        "all write a line a second", "every sign of MacRoman", "a long talk", "leaving" };
+    char line[100];
+
+    g.waiting = 0;
+    g.fresh = 1;
+    g.said = g.count = g.asking = g.unanswered = 0;
+    g.asked = -1;
+    if (later() < 0)
+        sprintf(line, "-- player %d asks, one line at a time", g.stage - FIRST_ASKS + 1);
+    else
+        sprintf(line, "-- %s", title[later()]);
+    report(line);
+}
+
+static int next_to_ask(int after)
+{
+    int i;
+
+    for (i = after + 1; i <= CHAT_PEOPLE; i++)
+        if (is_here(i))
+            return i;
+    return 0;
+}
+
+/* From saying a line to hearing that it is on the other's screen. */
+static void ask(void)
+{
+    char text[64], name[100];
+
+    if (g.stage - FIRST_ASKS != g.my_rank) {
+        end_stage();
+        return;
+    }
+    if (g.asked < 0)
+        g.asked = next_to_ask(0);
+    if (!g.asked) {
+        end_stage();
+        return;
+    }
+    if (g.asking) {
+        if (chat_waiting() && g.now - g.asked_at < 10000)
+            return;
+        if (chat_waiting())
+            g.unanswered++;
+        else
+            keep(g.now - g.asked_at);
+        g.asking = 0;
+        g.next = g.now + 100 + (unsigned long)(g.said * 37 % 130);
+        if (++g.said == ASK_LINES) {
+            char what[140];
+
+            sprintf(what, "to %s and back", name_of(g.asked, name));
+            report_times(what);
+            if (g.unanswered) {
+                sprintf(what, "FAULT: %d lines without an answer in 10 s", g.unanswered);
+                report(what);
+            }
+            g.unanswered = g.said = 0;
+            g.asked = next_to_ask(g.asked);
+            if (!g.asked)
+                end_stage();
+        }
+        return;
+    }
+    if (g.now < g.next || chat_waiting())
+        return;
+    sprintf(text, "how long does line %d take", g.said);
+    g.asked_at = g.now;
+    g.asking = g.host->say(g.asked, text, strlen(text)) == CHAT_OK;
+}
+
+static void quiet(void)
+{
+    char line[120];
+    long cost;
+
+    if (g.now - g.since < 12000)
+        return;                 /* csend itself calms down after ten seconds */
+    cost = g.host->turn_cost();
+    if (cost >= 0) {
+        sprintf(line, "a turn of the main loop with nothing to do: %ld.%ld ms",
+                cost / 1000, cost % 1000 / 100);
+        report(line);
+    }
+    report_memory("while nobody writes");
+    end_stage();
+}
+
+/* All have so many lines of everybody, by the field of Player. */
+static int have_all(size_t field, int wanted)
+{
+    int i;
+
+    for (i = 1; i <= CHAT_PEOPLE; i++)
+        if (is_here(i) && *(int *)((char *)&g.player[i] + field) < wanted)
+            return 0;
+    return 1;
+}
+
+static void report_counts(size_t field, int wanted, const char *what)
+{
+    char line[200], name[100];
+    int  i;
+
+    for (i = 1; i <= CHAT_PEOPLE; i++) {
+        int got = *(int *)((char *)&g.player[i] + field);
+
+        if (!g.player[i].plays)
+            continue;
+        sprintf(line, "%s%s: %d of %d from %s", got == wanted ? "" : "FAULT: ", what, got, wanted,
+                name_of(i, name));
+        report(line);
+    }
+}
+
+#define FIELD(name) ((size_t)((char *)&g.player[0].name - (char *)&g.player[0]))
+
+static void burst(void)
+{
+    char text[64];
+
+    while (g.said < BURST_LINES && chat_has_room()) {
+        sprintf(text, "burst %d of forty lines sent at once", g.said);
+        if (g.host->say(CHAT_EVERYONE, text, strlen(text)) != CHAT_OK)
+            break;
+        g.said++;
+        if (!g.host->fast)
+            return;             /* a Mac goes on with its other work between */
+    }
+    if (g.said == BURST_LINES && have_all(FIELD(burst), BURST_LINES) && !chat_waiting()) {
+        sprintf(text, "all had everything after %lu ms", g.now - g.since);
+        report(text);
+    } else if (g.now - g.since < 60000)
+        return;
+    report_counts(FIELD(burst), BURST_LINES, "lines");
+    end_stage();
+}
+
+static void talk(void)
+{
+    char text[80];
+
+    if (g.said == 0 && !g.keys_on) {
+        g.keys_on = 1;
+        g.host->type(1);
+    }
+    if (g.said < TALK_LINES && g.now >= g.next && g.now - g.since >= 1000) {
+        sprintf(text, "talk %d and a few words more to read", g.said);
+        if (g.host->say(CHAT_EVERYONE, text, strlen(text)) == CHAT_OK)
+            g.said++;
+        g.next += 1000;
+    }
+    if (g.said < TALK_LINES && g.now - g.since < 100000)
+        return;
+    if (!have_all(FIELD(talk), TALK_LINES) && g.now - g.since < 100000)
+        return;
+    g.host->type(0);
+    g.keys_on = 0;
+    if (g.count)
+        report_times("from a key to its letter on the screen");
+    report_counts(FIELD(talk), TALK_LINES, "lines in order");
+    end_stage();
+}
+
+static size_t every_sign(char *text)
+{
+    unsigned char mac[224];
+    size_t        i, n = 0;
+
+    for (i = 0x21; i < 256; i++)
+        if (i != 0x7F)
+            mac[n++] = (unsigned char)i;
+    strcpy(text, "signs ");
+    return 6 + text_from_mac(mac, n, text + 6, 3 * sizeof(mac));
+}
+
+static void signs(void)
+{
+    static char text[700];
+
+    if (!g.said) {
+        size_t len = every_sign(text);
+
+        g.said = g.host->say(CHAT_EVERYONE, text, len) == CHAT_OK;
+    }
+    if (!have_all(FIELD(signs), 1) && g.now - g.since < 30000)
+        return;
+    report_counts(FIELD(signs), 1, "every sign as it was sent");
+    end_stage();
+}
+
+static void full(void)
+{
+    char text[100];
+    int  i;
+
+    if (g.my_rank == 0) {
+        while (g.said < FULL_LINES && chat_has_room()) {
+            sprintf(text, "full %d: the quick brown fox jumps over the lazy dog, and back", g.said);
+            if (g.host->say(CHAT_EVERYONE, text, strlen(text)) != CHAT_OK)
+                break;
+            g.said++;
+            if (!g.host->fast)
+                break;
+        }
+        if ((g.said < FULL_LINES || chat_waiting()) && g.now - g.since < 300000UL)
+            return;
+        sprintf(text, "%d lines had arrived everywhere after %lu ms", g.said, g.now - g.since);
+        report(text);
+        end_stage();
+        return;
+    }
+    for (i = 1; i <= CHAT_PEOPLE && !(g.player[i].plays && g.player[i].rank == 0); i++) { }
+    if (i <= CHAT_PEOPLE && is_here(i) && g.player[i].full < FULL_LINES &&
+        g.now - g.since < 300000UL)
+        return;
+    if (i <= CHAT_PEOPLE) {
+        sprintf(text, "%s%d of %d lines came in order, in %lu ms",
+                g.player[i].full == FULL_LINES ? "" : "FAULT: ", g.player[i].full, FULL_LINES,
+                g.last_full - g.first_full);
+        report(text);
+    }
+    report_memory("after the long talk");
+    end_stage();
+}
+
+/* The last in the order leaves first, three seconds apart, each with a last
+   line. So the first one sees all of them go. */
+static int leave(void)
+{
+    char line[200], name[100];
+    int  i, here = 0;
+
+    for (i = 1; i <= CHAT_PEOPLE; i++)
+        here += is_here(i) && g.player[i].rank > g.my_rank;
+    if (here && g.now - g.since < 60000)
+        return 1;
+    for (i = 1; i <= CHAT_PEOPLE; i++) {
+        if (!g.player[i].plays || g.player[i].rank < g.my_rank)
+            continue;
+        sprintf(line, "%slast line %s, and it %s: %s",
+                g.player[i].last && chat_presence(i) == CHAT_LEFT ? "" : "FAULT: ",
+                g.player[i].last ? "came" : "is missing",
+                chat_presence(i) == CHAT_LEFT ? "has left" : "was not seen leaving",
+                name_of(i, name));
+        report(line);
+    }
+    say_all("#last");
+    return 0;
+}
+
+/* --------------------------------------------------------------- outside */
+
+void part_start(const PartHost *host, int others, unsigned long id)
+{
+    memset(&g, 0, sizeof(g));
+    g.host = host;
+    g.others = others;
+    g.id = id ? id : 1;
+}
+
+void part_key(unsigned long ms)
+{
+    if (g.keys_on)
+        keep(ms);
+}
+
+void part_notice(const char *sentence)
+{
+    char line[200];
+
+    sprintf(line, "csend says at %lu s: %.150s", (g.now - g.start) / 1000, sentence);
+    report(line);
+}
+
+static int numbered(const char *text, const char *word, int *number)
+{
+    size_t len = strlen(word);
+
+    if (strncmp(text, word, len) != 0)
+        return 0;
+    *number = atoi(text + len);
+    return 1;
+}
+
+static void in_order(int *have, int number, const char *what)
+{
+    char line[80];
+
+    if (number == *have)
+        ++*have;
+    else {
+        sprintf(line, "FAULT: %s %d came, but %d was next", what, number, *have);
+        report(line);
+    }
+}
+
+void part_line(int from, int only_you, const char *said, size_t len)
+{
+    static char text[CHAT_TEXT_MAX + 1], sent[700];
+    Player     *p = &g.player[from];
+    int         n;
+
+    memcpy(text, said, len);
+    text[len] = '\0';
+    (void)only_you;
+    if (strncmp(text, "#here ", 6) == 0) {
+        p->id = strtoul(text + 6, NULL, 10);
+        strncpy(p->kind, strchr(text + 6, ' ') ? strchr(text + 6, ' ') + 1 : "",
+                sizeof(p->kind) - 1);
+        if (g.stage > MEET && !p->plays)
+            g.host->say(from, "#late", 5);
+    } else if (strcmp(text, "#late") == 0) {
+        report("FAULT: too late, the others have begun");
+        g.stage = -1;
+    } else if (numbered(text, "#at ", &n))
+        p->stage = n;
+    else if (strcmp(text, "#last") == 0)
+        p->last = 1;
+    else if (numbered(text, "burst ", &n))
+        in_order(&p->burst, n, "burst");
+    else if (numbered(text, "talk ", &n))
+        in_order(&p->talk, n, "talk");
+    else if (numbered(text, "full ", &n)) {
+        if (n == 0)
+            g.first_full = g.now;
+        g.last_full = g.now;
+        in_order(&p->full, n, "full");
+    } else if (strncmp(text, "signs ", 6) == 0)
+        p->signs = len == every_sign(sent) && memcmp(text, sent, len) == 0;
+}
+
+static void meet(void)
+{
+    char line[80];
+    int  i, here = 0, begun;
+
+    for (i = 1; i <= CHAT_PEOPLE; i++) {
+        Player *p = &g.player[i];
+
+        if (chat_presence(i) == CHAT_HERE && !p->told_stage) {
+            sprintf(line, "#here %lu %.23s", g.id, g.host->kind);
+            p->told_stage = g.host->say(i, line, strlen(line)) == CHAT_OK;
+        }
+        here += chat_presence(i) == CHAT_HERE && p->id;
+        if (p->stage > MEET && !g.begun_at)
+            g.begun_at = g.now;
+    }
+    begun = g.begun_at && g.now - g.begun_at > GRACE_MS;
+    if (here == 0 && g.now - g.start > MEET_MS) {
+        report("FAULT: nobody came");
+        g.stage = -1;
+    }
+    if (here == 0 || (here < g.others && !begun && g.now - g.start < MEET_MS))
+        return;
+    sprintf(line, "met %d after %lu s", here, (g.now - g.start) / 1000);
+    report(line);
+    choose_players();
+    end_stage();
+}
+
+int part_turn(unsigned long now)
+{
+    g.now = now;
+    if (!g.began) {
+        g.began = 1;
+        g.start = now;
+        report_memory("at the start");
+    }
+    if (g.stage < 0)
+        return 0;
+    if (now - g.start > WHOLE_MS) {
+        report("FAULT: not done after twenty minutes");
+        return 0;
+    }
+    if (g.stage == MEET) {
+        meet();
+        return 1;
+    }
+    if (g.waiting) {
+        if (!all_have_reached(g.stage) && now - g.since < LATE_MS)
+            return 1;
+        if (!all_have_reached(g.stage))
+            report("FAULT: somebody did not get this far");
+        begin_stage();
+        return 1;               /* a Mac has written its report meanwhile */
+    }
+    if (g.fresh) {
+        g.fresh = 0;
+        g.since = g.next = now;
+    }
+    switch (later()) {
+    case QUIET: quiet(); break;
+    case BURST: burst(); break;
+    case TALK:  talk(); break;
+    case SIGNS: signs(); break;
+    case FULL:  full(); break;
+    case LEAVE: return leave();
+    default:    ask();
+    }
+    return 1;
+}

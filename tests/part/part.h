@@ -1,0 +1,33 @@
+/*
+ * part.h -- csend plays its part by itself, for machines that nobody sits at.
+ *
+ * Several machines start a lab build of csend at about the same time. They
+ * find each other, go through the same stages together, each writes what it
+ * measured, and all quit. The same code runs on Linux and on the Mac; what
+ * only the machine knows comes through a PartHost.
+ */
+#ifndef PART_H
+#define PART_H
+
+#include <stddef.h>
+
+#include "chat.h"
+
+typedef struct {
+    const char *kind;                       /* of machine, for the report */
+    int         fast;                       /* it may write hundreds of lines */
+    ChatResult (*say)(int to, const char *text, size_t len);    /* and show it */
+    void      (*report)(const char *line);
+    long      (*free_memory)(void);         /* bytes, or -1 */
+    long      (*turn_cost)(void);           /* of a turn with nothing to do: microseconds */
+    void      (*type)(int on);              /* keys come by themselves */
+} PartHost;
+
+/* `others`: go on as soon as so many are here. */
+void part_start(const PartHost *host, int others, unsigned long id);
+void part_line(int from, int only_you, const char *text, size_t len);
+void part_notice(const char *sentence);
+void part_key(unsigned long ms);            /* a typed letter was drawn after */
+int  part_turn(unsigned long now);          /* 0: played to the end, quit */
+
+#endif
