@@ -36,7 +36,7 @@ typedef struct {
 typedef struct {
     int           plays, stage, rank, told_stage;
     unsigned long id;
-    int           burst, talk, talk_wrong, full, signs, last, left;
+    int           burst, talk, talk_wrong, full, signs, longest, last, left;
     char          kind[24];
 } Player;
 
@@ -48,8 +48,9 @@ static struct {
     unsigned long   asked_at;
     Player          player[CHAT_PEOPLE + 1];
     const Measure  *m;
-    Times           asks, keys, keys_late;
+    Times           asks, keys, keys_late, keys_own;
     int             unanswered, keys_on, line_came;
+    long            cpu;                    /* used when this stage began */
     unsigned long   looked_at, longest_look, longest_key;
     char            look_went[300], key_went[300];       /* what filled these times */
     struct { PartPiece what; unsigned long end; } piece[PIECES];
@@ -190,13 +191,14 @@ static void end_stage(void)
 static void begin_stage(void)
 {
     static const char *const title[] = { "nobody writes", "all write at once",
-        "all write a line a second", "every sign of MacRoman", "many lines from one", "leaving" };
+        "all write a line a second", "every sign of MacRoman, and a long line", "many lines from one", "leaving" };
     char line[100];
 
     g.waiting = 0;
     g.fresh = 1;
     g.said = g.asks.count = g.asking = g.unanswered = 0;
     g.asked = -1;
+    g.cpu = g.host->cpu_us();
     if (later() < 0)
         sprintf(line, "-- player %d asks, one line at a time", g.stage - FIRST_ASKS + 1);
     else
@@ -273,6 +275,12 @@ static void quiet(void)
         sprintf(line, "a turn of the main loop with nothing to do: %ld.%ld ms; six a second "
                 "are %ld.%ld %% of the time", cost / 1000, cost % 1000 / 100,
                 cost * 6 / 10000, cost * 6 / 1000 % 10);
+        report(line);
+    }
+    if (g.cpu >= 0) {
+        cost = (long)((g.host->cpu_us() - g.cpu) / ((g.now - g.since) / 1000));
+        sprintf(line, "processor time while nobody writes: %ld.%02ld ms a second", cost / 1000,
+                cost % 1000 / 10);
         report(line);
     }
     report_memory("while nobody writes");
@@ -354,6 +362,8 @@ static void talk(void)
         report_times("from a key to its letter on the screen", &g.keys);
         if (g.key_went[0])
             report(g.key_went);
+        if (g.keys_own.count)
+            report_times("the same without the time that the system and other programs took", &g.keys_own);
         report_times("the same, when a line came just then", &g.keys_late);
     }
     report_counts(FIELD(talk), g.m->talk, "lines in order");
@@ -372,18 +382,37 @@ static size_t every_sign(char *text)
     return 6 + text_from_mac(mac, n, text + 6, 3 * sizeof(mac));
 }
 
+/* As many signs as a person can type in one go on a Mac, with accents. */
+static size_t longest(char *text)
+{
+    static const char words[] = "gr\303\266\303\237er \303\240 c\303\264t\303\251, ma\303\261ana \303\245 \303\246 \303\270; ";
+    size_t            i, signs = 0;
+
+    strcpy(text, "long ");
+    for (i = 0; signs < 1000 - 5; i++) {
+        text[5 + i] = words[i % (sizeof(words) - 1)];
+        signs += (words[(i + 1) % (sizeof(words) - 1)] & 0xC0) != 0x80;
+    }
+    return 5 + i;
+}
+
 static void signs(void)
 {
-    static char text[700];
+    static char text[CHAT_TEXT_MAX];
 
     if (!g.said) {
         size_t len = every_sign(text);
 
         g.said = g.host->say(CHAT_EVERYONE, text, len) == CHAT_OK;
+    } else if (g.said == 1) {
+        size_t len = longest(text);
+
+        g.said += g.host->say(CHAT_EVERYONE, text, len) == CHAT_OK;
     }
-    if (!have_all(FIELD(signs), 1) && g.now - g.since < 30000)
+    if (!(have_all(FIELD(signs), 1) && have_all(FIELD(longest), 1)) && g.now - g.since < 30000)
         return;
     report_counts(FIELD(signs), 1, "every sign as it was sent");
+    report_counts(FIELD(longest), 1, "a line of 1000 signs as it was sent");
     end_stage();
 }
 
@@ -470,9 +499,10 @@ void part_did(PartPiece what, unsigned long now)
 }
 
 /* What the time from `from` to `to` was spent on. */
-static void where_it_went(char *line, unsigned long from, unsigned long to)
+static void where_it_went(char *line, unsigned long from, unsigned long to,
+                          unsigned long *system)
 {
-    static const char *const name[PART_PIECES] = { "the system and other programs",
+    static const char *const name[PART_PIECES] = { "sleep, the system and other programs",
         "keys and windows", "the network", "putting lines into the window", "sending",
         "the report on the disk", "the test itself" };
     unsigned long ms[PART_PIECES] = { 0 }, end, begun;
@@ -490,6 +520,8 @@ static void where_it_went(char *line, unsigned long from, unsigned long to)
         if (begun <= from)
             break;
     }
+    if (system)
+        *system = ms[PART_SYSTEM];
     strcpy(line, "  that time went to:");
     for (k = 0; k < PART_PIECES; k++)
         if (ms[k])
@@ -502,10 +534,17 @@ void part_key(unsigned long came, unsigned long now)
     unsigned long ms = now - came;
 
     if (g.keys_on) {
-        if (ms > g.longest_key && g.pieces) {
-            g.longest_key = ms;
+        if (g.pieces) {
+            char          line[sizeof(g.key_went)];
+            unsigned long system;
+
             part_did(PART_EVENTS, now);
-            where_it_went(g.key_went, came, now);
+            where_it_went(line, came, now, &system);
+            keep(&g.keys_own, ms - system);
+            if (ms > g.longest_key) {
+                g.longest_key = ms;
+                strcpy(g.key_went, line);
+            }
         }
         keep(&g.keys, ms);
         if (g.line_came)
@@ -519,7 +558,7 @@ void part_looked(unsigned long now)
     if (g.looked_at && now - g.looked_at > g.longest_look) {
         g.longest_look = now - g.looked_at;
         if (g.pieces)
-            where_it_went(g.look_went, g.looked_at, now);
+            where_it_went(g.look_went, g.looked_at, now, NULL);
     }
     g.looked_at = now;
 }
@@ -556,7 +595,7 @@ static void in_order(int *have, int number, const char *what)
 
 void part_line(int from, int only_you, const char *said, size_t len)
 {
-    static char text[CHAT_TEXT_MAX + 1], sent[700];
+    static char text[CHAT_TEXT_MAX + 1], sent[CHAT_TEXT_MAX];
     Player     *p = &g.player[from];
     int         n;
 
@@ -588,6 +627,8 @@ void part_line(int from, int only_you, const char *said, size_t len)
         in_order(&p->full, n, "full");
     } else if (strncmp(text, "signs ", 6) == 0)
         p->signs = len == every_sign(sent) && memcmp(text, sent, len) == 0;
+    else if (strncmp(text, "long ", 5) == 0)
+        p->longest = len == longest(sent) && memcmp(text, sent, len) == 0;
 }
 
 static void meet(void)

@@ -19,7 +19,8 @@ typedef struct {
     ChatResult (*say)(int to, const char *text, size_t len);    /* and show it */
     void      (*report)(const char *line);
     long      (*free_memory)(void);         /* bytes, or -1 */
-    long      (*turn_cost)(void);           /* of a turn with nothing to do: microseconds */
+    long      (*turn_cost)(void);           /* of a turn with nothing to do: microseconds, or -1 */
+    long      (*cpu_us)(void);              /* processor time used so far: microseconds, or -1 */
     void      (*type)(int on);              /* keys come by themselves */
 } PartHost;
 

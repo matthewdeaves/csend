@@ -118,6 +118,11 @@ static long FreeMemory(void)
     return FreeMem();
 }
 
+static long NoCpu(void)
+{
+    return -1;                          /* a classic Mac does not count it */
+}
+
 static long TurnCost(void)
 {
     unsigned long began = TickCount();
@@ -132,7 +137,7 @@ static long TurnCost(void)
 
 void PartBegin(void)
 {
-    static const PartHost host = { PART_KIND, 0, Say, PartReport, FreeMemory, TurnCost, Type };
+    static const PartHost host = { PART_KIND, 0, Say, PartReport, FreeMemory, TurnCost, NoCpu, Type };
     unsigned long         seconds;
 
     FSDelete("\pcsend Report", 0);
