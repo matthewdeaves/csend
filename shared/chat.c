@@ -662,8 +662,9 @@ void chat_poll(unsigned long now)
 {
     if (!g.ctx)
         return;
+    send_got();                 /* what came in the turn before: reading and sending in one
+                                   turn would keep a typed letter waiting on a Mac SE */
     PT_Poll(g.ctx);
-    send_got();
     if (g.unsent)
         send_kept();
     if (g.changed)
@@ -684,6 +685,7 @@ void chat_stop(void)
 
     if (!g.ctx)
         return;
+    send_got();
     for (i = 0; i < CHAT_PEOPLE; i++)
         if (waiting_for(i, &first) > 0) {
             char sentence[320] = "";
