@@ -47,6 +47,12 @@ static const struct { unsigned short sign; unsigned char mac; } mac_near[] = {
 
 #define BAD_SIGN 0xFFFFFFFFUL
 
+/* Most signs are: a Mac SE needs 130 us for any other way to treat one. */
+static int is_plain(char c)
+{
+    return c >= 0x20 && c < 0x7F;
+}
+
 static int is_control(unsigned long sign)
 {
     return sign < 0x20 || (sign >= 0x7F && sign < 0xA0);
@@ -153,8 +159,13 @@ size_t text_to_mac(const char *utf8, size_t len, unsigned char *mac, size_t room
     size_t at = 0, used, out = 0;
 
     while (at < len && out < room) {
-        unsigned long sign = read_sign(utf8 + at, len - at, &used);
+        unsigned long sign;
 
+        if (is_plain(utf8[at])) {
+            mac[out++] = (unsigned char)utf8[at++];
+            continue;
+        }
+        sign = read_sign(utf8 + at, len - at, &used);
         at += used;
         if (!is_mark(sign))
             mac[out++] = mac_for(sign);
@@ -167,8 +178,13 @@ size_t text_clean(char *utf8, size_t len)
     size_t at = 0, used, out = 0;
 
     while (at < len) {
-        unsigned long sign = read_sign(utf8 + at, len - at, &used);
+        unsigned long sign;
 
+        if (is_plain(utf8[at])) {
+            utf8[out++] = utf8[at++];
+            continue;
+        }
+        sign = read_sign(utf8 + at, len - at, &used);
         if (sign == BAD_SIGN)
             utf8[out++] = TEXT_STAND_IN;
         else if (is_control(sign))
