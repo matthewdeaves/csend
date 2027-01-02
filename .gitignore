@@ -7,9 +7,6 @@ build*/
 # Log files from testing
 *.log
 
-# POSIX runtime log
-csend_posix.log
-
 # Editor/IDE
 *.swp
 *.swo
