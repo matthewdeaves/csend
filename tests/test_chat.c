@@ -45,6 +45,7 @@ static struct PT_Peer    end[MACHINES][MACHINES];   /* [owner][other] */
 static int               wire[MACHINES][MACHINES];  /* is the link whole? */
 static size_t            queue_limit;
 static int               now_starting;
+static int               never_lost;     /* PeerTalk keeps who is cut off */
 
 static void empty(struct PT_Peer *e) { e->first = e->count = 0; e->taken = 0; }
 
@@ -129,7 +130,7 @@ void PT_Poll(PT_Context *c)
             c->disconnected(e, e->quit ? PT_QUIT : PT_TIMEOUT, NULL);
             if (e->quit) { c->lost(e, NULL); e->known = 0; e->data = NULL; }
             e->quit = 0;
-        } else if (e->state == DOWN && e->known && !whole && any(20) == 0) {
+        } else if (e->state == DOWN && e->known && !whole && !never_lost && any(20) == 0) {
             c->lost(e, NULL);
             e->known = 0;
             e->data = NULL;
@@ -247,10 +248,9 @@ static void speak(int m)
     if (copy[m]->say(number, text, said[said_count - 1].len) != CHAT_OK) said_count--;
 }
 
-static void one_evening(unsigned long seed)
+static void begin_evening(unsigned long seed)
 {
-    int i, k, steps = 400 + (int)any(1200);
-    unsigned long run = 100, trouble = any(40) + 1;
+    int i, k;
     check_begin(seed);
     for (i = 0; i < MACHINES; i++)
         for (k = 0; k < MACHINES; k++) {
@@ -264,6 +264,15 @@ static void one_evening(unsigned long seed)
             wire[i][k] = 0;
         }
     said_count = 0;
+}
+
+static void one_evening(unsigned long seed)
+{
+    int i, k, steps;
+    unsigned long run = 100, trouble;
+    begin_evening(seed);
+    steps = 400 + (int)any(1200);
+    trouble = any(40) + 1;
     queue_limit = 200 + any(9000);
     for (i = 0; i < MACHINES; i++) begin(i, run++);
     for (i = 0; i < steps && said_count < LINES - 1; i++) {
@@ -297,7 +306,7 @@ static void full_store(void)
 {
     char text[CHAT_TEXT_MAX + 1];
     int i, n = 0;
-    check_begin(1);
+    begin_evening(1);
     queue_limit = 5000;
     for (i = 0; i < MACHINES; i++) begin(i, 1);
     join(0, 1, 1);
@@ -321,11 +330,50 @@ static void full_store(void)
     for (i = 0; i < MACHINES; i++) { acting = i; copy[i]->stop(); }
 }
 
+/* Who has stopped answering does not keep the others waiting for ever: after a
+   while his lines are given up, he alone goes without, and the writer hears it. */
+static void one_does_not_answer(void)
+{
+    char text[CHAT_TEXT_MAX + 1];
+    int i, n, got = 0;
+    unsigned long now;
+
+    begin_evening(2);
+    queue_limit = 5000;
+    for (i = 0; i < MACHINES; i++) begin(i, 1);
+    join(0, 1, 1);
+    join(0, 2, 1);
+    for (i = 0; i < 9; i++) poll_all(0);
+    never_lost = 1;
+    join(0, 2, 0);
+    for (n = 0, now = 0; n < 60 && now < 60000; now += 100) {
+        acting = 0;
+        if (copy[0]->has_room()) {
+            memset(&said[n], 0, sizeof(said[0]));
+            said[n].to = -1;
+            said[n].wanted[1] = said[n].wanted[2] = 1;
+            said_count = n + 1;
+            do said[n].len = write_line(text, n); while (said[n].len < 1000);
+            CHECK(copy[0]->say(0, text, said[n].len) == CHAT_OK);
+            n++;
+        }
+        poll_all(now);
+    }
+    CHECK(n == 60);
+    never_lost = 0;
+    for (i = 0; i < 500; i++) poll_all(now);
+    for (i = 0; i < n; i++) got += said[i].arrived[1];
+    CHECK(got == n);
+    CHECK(missing_told[0][1] == 0 && missing_told[0][2] == n);
+    for (i = 0; i < MACHINES; i++) { acting = i; copy[i]->stop(); }
+}
+
 int main(int argc, char **argv)
 {
     unsigned long seed, evenings = argc > 1 ? strtoul(argv[1], NULL, 10) : 2000;
     for (seed = 1; seed <= evenings; seed++) one_evening(seed);
     full_store();
+    one_does_not_answer();
     printf("%lu evenings: every line arrived once, or its writer was told\n", evenings);
     return 0;
 }

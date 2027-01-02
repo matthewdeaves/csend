@@ -20,6 +20,7 @@
 #define FOR_YOU     1
 
 #define ALONE_MS    10000UL     /* then say what to look at */
+#define STUCK_MS    3000UL      /* for the store to stay full of the same lines */
 #define QUOTE_BYTES 60
 
 #ifdef CSEND_CLASSIC
@@ -56,6 +57,7 @@ static struct {
     unsigned long number;       /* of the last line */
     unsigned long departures;
     unsigned long began;
+    unsigned long stuck_line, stuck_since;  /* the oldest line, store full */
     int           clock_runs, met_somebody, hinted, listening;
     int           unsent, confirmed, changed;
     Person        person[CHAT_PEOPLE];
@@ -553,6 +555,31 @@ static void tell_if_alone(unsigned long now)
                         "on the same network? They will be found as soon as they are.");
 }
 
+/* The store is full and its oldest line does not move: who keeps it there goes
+   without, so that the others can go on. PeerTalk cuts off who is silent for
+   eight seconds; until then a slow one gets his time. */
+static void let_go_of_silent(unsigned long now)
+{
+    const Kept *oldest = kept_at(0);
+    int         i;
+
+    if (chat_has_room() || oldest->number != g.stuck_line) {
+        g.stuck_line = oldest ? oldest->number : 0;
+        g.stuck_since = now;
+        return;
+    }
+    if (now - g.stuck_since < STUCK_MS)
+        return;
+    for (i = 0; i < CHAT_PEOPLE; i++)
+        if ((oldest->want & BIT(i)) && g.person[i].presence != CHAT_HERE) {
+            char sentence[320], name[CHAT_NAME_SIZE];
+
+            sprintf(sentence, "%s is still cut off.", chat_name(i + 1, name));
+            give_up(i, sentence);
+            g.screen.notice(sentence);
+        }
+}
+
 static void tell_if_listening(void)
 {
     if (g.listening || !PT_IsListening(g.ctx))
@@ -630,6 +657,7 @@ void chat_poll(unsigned long now)
         send_kept();
     if (g.changed)
         tell_changes();
+    let_go_of_silent(now);
     if (g.confirmed) {
         g.confirmed = 0;
         tidy_store();
